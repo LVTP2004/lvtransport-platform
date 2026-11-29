@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,8 +21,6 @@ if (!existsSync(join(workspace, 'pnpm-workspace.yaml')) || !existsSync(join(work
 }
 
 const reportDirectory = mkdtempSync(join(tmpdir(), 'lvtp-payment-acceptance-'));
-const buildDirectory = join(reportDirectory, 'builds');
-mkdirSync(buildDirectory);
 const testFiles = readdirSync(join(workspace, 'tests'))
   .filter(name => name.endsWith('.test.mjs')).sort().map(name => 'tests/' + name);
 const checkoutTest = 'apps/api/src/modules/payments/staging-checkout.test.ts';
@@ -37,9 +35,8 @@ const tasks = [
   ['node-tests', process.execPath, ['--import', 'tsx', '--test', ...testFiles, ...required,
     ...(existsSync(join(workspace, firebaseTest)) ? [firebaseTest] : [])]],
   ['python-tests', 'python3', ['-B', '-m', 'unittest', 'discover', '-s', 'tests']],
-  ['typecheck', 'pnpm', ['run', 'typecheck']],
-  ['api-build', 'pnpm', ['--filter', '@lvtransport/api', 'exec', 'tsc', '-p', 'tsconfig.json', '--outDir', join(buildDirectory, 'api')]],
-  ['web-build', 'pnpm', ['--filter', '@lvtransport/web', 'exec', 'vite', 'build', '--outDir', join(buildDirectory, 'web')]],
+  ['source-build', 'python3', [fileURLToPath(new URL('./verify-source-build.py', import.meta.url)),
+    '--workspace', workspace]],
 ];
 
 const runs = [];
