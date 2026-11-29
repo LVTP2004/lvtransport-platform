@@ -26,6 +26,7 @@ async function fixture(t: TestContext) {
   }
   await setRide('pending');
   const verifier: IdentityVerifier = async token => {
+    if (token === 'super_admin') return { userId: token, role: 'super_admin', status: 'active' };
     if (!['admin', 'finance', 'customer', 'other', 'driver', 'other-driver', 'founder'].includes(token)) throw Error('Unknown fixture');
     return { userId: token, role: ['admin', 'finance'].includes(token) ? 'admin' : token.endsWith('driver') ? 'driver' : token === 'founder' ? 'founder' : 'customer', status: 'active' };
   };
@@ -109,7 +110,8 @@ test('staging refunds require separate finance approval and preserve the remaini
   const f = await fixture(t);
   const app = await f.start();
   t.after(app.close);
-  await app.call(confirm, 'admin', {});
+  assert.equal((await app.call(confirm, 'super_admin', {})).status, 403);
+  assert.equal((await app.call(confirm, 'admin', {})).status, 200);
   await app.call(customer, 'customer', accepts(3525, 1));
   f.authorize(0);
   await f.setRide('completed');
@@ -123,6 +125,8 @@ test('staging refunds require separate finance approval and preserve the remaini
   const path = '/operations/staging-checkout/ride/refunds';
   const partial = { requestId: 'partial-1', amountMinor: 1000, reason: 'Partial service adjustment' };
   assert.equal((await app.call(path, 'customer', partial)).status, 403);
+  assert.equal((await app.call(path, 'super_admin')).status, 403);
+  assert.equal((await app.call(path, 'super_admin', partial)).status, 403);
   assert.equal((await app.call(path, 'admin', partial)).status, 200);
   assert.equal((await app.call(path, 'admin', partial)).status, 200);
   const approve = path + '/partial-1/approve';

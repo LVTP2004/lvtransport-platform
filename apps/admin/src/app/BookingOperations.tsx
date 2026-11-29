@@ -1,6 +1,6 @@
 import { FounderOperationsMap } from '../../../web/src/pages/FounderOperationsMap';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { VerifiedOperationsClient } from '@lvtransport/auth';
+import type { VerifiedOperationsClient, VerifiedPortalIdentity } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
 
 type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
@@ -18,7 +18,11 @@ const terminal = new Set(['completed', 'cancelled', 'failed']);
 const checkoutEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
 const checkoutEnabled = checkoutEnv?.MODE === 'staging' && checkoutEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
 
-export function BookingOperations({ client }: { client: VerifiedOperationsClient }) {
+export function BookingOperations({ client, identity }: {
+  client: VerifiedOperationsClient;
+  identity: VerifiedPortalIdentity;
+}) {
+  const canUseCheckout = checkoutEnabled && identity.role === 'admin';
   const [section, setSection] = useState<'reservations' | 'vehicles' | 'drivers'>('reservations');
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
@@ -118,7 +122,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     });
   }
 
-  return <div className="lv-operations">
+  return <div className="lv-operations" lang="en">
     <nav className="lv-operations-nav" aria-label="Dispatch">
       <img src="/brand/lv-logo-header.svg" alt="LV Transport" />
       <button aria-current={section === 'reservations' ? 'page' : undefined} onClick={() => setSection('reservations')}>Reservations</button>
@@ -187,7 +191,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       {updated && !bookings.length && <p>No bookings loaded.</p>}
       {queue.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
         <h3>{booking.referenceCode} · {booking.status}</h3>
-        {checkoutEnabled && !terminal.has(booking.status) && <form onSubmit={event => {
+        {canUseCheckout && !terminal.has(booking.status) && <form onSubmit={event => {
           event.preventDefault();
           const value = (testFares[booking.id] ?? '').trim();
           if (value && !/^\d{1,6}(?:[,.]\d{1,2})?$/.test(value)) {
@@ -207,7 +211,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
           </label>
           <button type="submit" disabled={busy}>Confirm Stripe test fare</button>
         </form>}
-        {checkoutEnabled && booking.status === 'completed' && <StagingCheckoutRefunds id={booking.id} client={client} />}
+        {canUseCheckout && booking.status === 'completed' && <StagingCheckoutRefunds id={booking.id} client={client} />}
         {checkoutEnabled && booking.passengerAbsence && <div>
           <p>Passenger absence reported by {booking.passengerAbsence.reportedBy} · {booking.passengerAbsence.reason}</p>
           {booking.passengerAbsence.resolution ? <p>
