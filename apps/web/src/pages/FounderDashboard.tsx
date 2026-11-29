@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { EmailCodeForm, type EmailCodeSignIn } from '../../../admin/src/modules/auth/components/EmailCodeForm';
 import { FounderOperationsMap } from './FounderOperationsMap';
 import { EmailLinkForm, type EmailSignIn } from '../../../admin/src/modules/auth/components/EmailLinkForm';
@@ -173,7 +174,29 @@ export default function FounderDashboard() {
   const points = fresh ? locations.flatMap(booking => booking.location ? [{
     referenceCode: booking.referenceCode, lat: booking.location.lat, lng: booking.location.lng,
   }] : []) : [];
-  const select = (id: string) => { setSection(id); setMenuOpen(false); };
+  const navigationRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const focusTitle = useRef(false);
+
+  useEffect(() => {
+    if (menuOpen) {
+      navigationRef.current?.querySelector<HTMLButtonElement>('button[aria-current="page"]')?.focus();
+    } else if (focusTitle.current) {
+      focusTitle.current = false;
+      titleRef.current?.focus();
+    }
+  }, [menuOpen, section]);
+
+  const select = (id: string) => {
+    if (!menuOpen && section === id) {
+      titleRef.current?.focus();
+      return;
+    }
+    focusTitle.current = true;
+    setSection(id);
+    setMenuOpen(false);
+  };
   const activeTitle = navigation.find(([id]) => id === section)?.[2] ?? 'Executive Overview';
   const bookingsTable = (list: Booking[]) => !snapshot ? <Unavailable text="Sign in to load operational bookings." /> : !list.length ? <Unavailable text="No bookings in this view." /> : <div className="fd-table-wrap"><table><thead><tr><th>Reference</th><th>Route</th><th>Schedule</th><th>Status</th></tr></thead><tbody>{list.map(booking => <tr key={booking.id}><td>{booking.referenceCode}</td><td>{booking.pickup} → {booking.destination}</td><td>{formatTime(booking.scheduleAt)}</td><td><span className="fd-tag">{booking.status}</span></td></tr>)}</tbody></table></div>;
   const events = <Panel title="Live Activity Feed" eyebrow="Recorded lifecycle events">
@@ -183,11 +206,17 @@ export default function FounderDashboard() {
     <div><span className="fd-icon">⌁</span><h3>API Service</h3><p>{health ? health.ok ? 'Liveness confirmed' : 'Not confirmed' : 'Not checked'}</p>{health && <small>{formatTime(health.checked)}</small>}<button onClick={() => void checkHealth()}>Check liveness</button></div>
     {['Database integrity', 'Message Queue', 'Payment System', 'Notification Service', 'Runtime continuity'].map(name => <div key={name}><span className="fd-icon">◇</span><h3>{name}</h3><p>Not verified</p></div>)}
     </div><p className="fd-note">An HTTP response does not certify provider readiness or continuity.</p></Panel>;
-  const moniPanel = <Panel title="MONI CORE ASSISTANT" eyebrow="Governed integration pending"><div className="fd-moni-intro"><span className="fd-orb">✧</span><div>Your executive AI partner<br /><span className="fd-tag">Not connected</span></div></div><div className="fd-brief"><p>Operational observations are shown only after server verification.</p><p>Conversation, recommendations and governance actions are not connected in this release.</p></div><div className="fd-suggestions"><a href="/admin">Open operational administration ↗</a><button onClick={() => select('audit')}>View recorded lifecycle</button><button onClick={() => select('health')}>Inspect system checks</button></div><label className="fd-ask">ASK MONI<input disabled placeholder="Conversational backend not connected" /></label><button className="fd-wide" disabled title="Voice integration is not available">♩ Voice Command · unavailable</button><p className="fd-note">No authority, security or compliance certification is implied by this interface.</p></Panel>;
-  return <div className="founder-shell">
-    <aside className={`fd-sidebar ${menuOpen ? 'fd-open' : ''}`}><a className="fd-brand" href="/"><img src="/brand/lv-logo-header.svg" alt="LV Transport" /><span>FOUNDER OS</span></a><nav aria-label="Founder navigation">{navigation.map(([id, icon, name]) => <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => select(id)}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav><div className="fd-sidebar-state"><small>DATA CONNECTION</small><p><span className={`fd-dot ${fresh ? 'fd-dot-ok' : ''}`} />{fresh ? 'Snapshot received' : identity ? 'Awaiting current data' : 'Not authenticated'}</p><small>{snapshot ? `Observed ${formatTime(snapshot.at)}` : 'No operational observations loaded'}</small></div><div className="fd-person"><span className="fd-avatar">LV</span><div><strong>{identity ? 'Verified operator' : 'Operator access'}</strong><small>{identity ? `${identity.role} · read-only view` : 'Sign-in required for data'}</small></div></div><p className="fd-note">Governance authority is not granted by admin access.</p><a href="/" className="fd-back">← LV Transport</a></aside>
-    <div className="fd-content"><header className="fd-topbar"><button className="fd-mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button><div><span className="fd-icon">♧</span> Founder OS <small>· Governance & Intelligence Operating System</small></div><div className="fd-top-actions"><span className="fd-tag">{fresh ? 'Observed data' : 'No live assurance'}</span>{identity && <button disabled={busy} onClick={() => void logout()}>Sign out</button>}</div></header>
-      <main className="fd-main"><div className="fd-title"><div><h1>{activeTitle}</h1><span>Operational overview · LV Transport</span></div><div className="fd-period" aria-label="Completed ride period">{[7, 30, 90, 365].map(period => <button key={period} aria-pressed={days === period} onClick={() => setDays(period)}>{period === 365 ? '1Y' : `${period}D`}</button>)}</div></div>
+  const moniPanel = <Panel title="MONI CORE ASSISTANT" eyebrow="Governed integration pending"><div className="fd-moni-intro"><span className="fd-orb">✧</span><div>Your executive AI partner<br /><span className="fd-tag">Not connected</span></div></div><div className="fd-brief"><p>Operational observations are shown only after server verification.</p><p>Conversation, recommendations and governance actions are not connected in this release.</p></div><div className="fd-suggestions"><Link to="/admin">Open operational administration ↗</Link><button onClick={() => select('audit')}>View recorded lifecycle</button><button onClick={() => select('health')}>Inspect system checks</button></div><label className="fd-ask">ASK MONI<input disabled placeholder="Conversational backend not connected" /></label><button className="fd-wide" disabled title="Voice integration is not available">♩ Voice Command · unavailable</button><p className="fd-note">No authority, security or compliance certification is implied by this interface.</p></Panel>;
+  return <div className="founder-shell" lang="en">
+    <aside id="founder-sidebar" onKeyDown={event => {
+      if (menuOpen && event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+        toggleRef.current?.focus();
+      }
+    }} className={`fd-sidebar ${menuOpen ? 'fd-open' : ''}`}><Link className="fd-brand" to="/"><img src={`${import.meta.env.BASE_URL}brand/lv-logo-header.svg`} alt="LV Transport" /><span>FOUNDER OS</span></Link><nav ref={navigationRef} aria-label="Founder navigation">{navigation.map(([id, icon, name]) => <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => select(id)}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav><div className="fd-sidebar-state"><small>DATA CONNECTION</small><p><span className={`fd-dot ${fresh ? 'fd-dot-ok' : ''}`} />{fresh ? 'Snapshot received' : identity ? 'Awaiting current data' : 'Not authenticated'}</p><small>{snapshot ? `Observed ${formatTime(snapshot.at)}` : 'No operational observations loaded'}</small></div><div className="fd-person"><span className="fd-avatar">LV</span><div><strong>{identity ? 'Verified operator' : 'Operator access'}</strong><small>{identity ? `${identity.role} · read-only view` : 'Sign-in required for data'}</small></div></div><p className="fd-note">Governance authority is not granted by admin access.</p><Link to="/" className="fd-back">← LV Transport</Link></aside>
+    <div className="fd-content"><header className="fd-topbar"><button ref={toggleRef} aria-controls="founder-sidebar" className="fd-mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button><div><span className="fd-icon">♧</span> Founder OS <small>· Governance & Intelligence Operating System</small></div><div className="fd-top-actions"><span className="fd-tag">{fresh ? 'Observed data' : 'No live assurance'}</span>{identity && <button disabled={busy} onClick={() => void logout()}>Sign out</button>}</div></header>
+      <main className="fd-main"><div className="fd-title"><div><h1 ref={titleRef} tabIndex={-1}>{activeTitle}</h1><span>Operational overview · LV Transport</span></div><div className="fd-period" aria-label="Completed ride period">{[7, 30, 90, 365].map(period => <button key={period} aria-pressed={days === period} onClick={() => setDays(period)}>{period === 365 ? '1Y' : `${period}D`}</button>)}</div></div>
         {error && <p role="alert" className="fd-alert">{error}</p>}
         {!identity && <EmailLinkForm createProvider={() => createLVTransportFirebaseProvider('founder')} busy={busy}
           onSignIn={(details, remember) => authenticate('interactive', details, remember)}
@@ -205,7 +234,7 @@ export default function FounderDashboard() {
           ['Runtime Health', '—', 'Continuity not verified'],
         ].map(([label, value, note]) => <article key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>)}</div>
         {snapshot && <p className={`fd-observation ${fresh ? '' : 'fd-stale'}`}>{fresh ? 'Snapshot received' : 'STALE — previously observed values'} · {formatTime(snapshot.at)} · <button disabled={refreshing} onClick={() => { if (client.current) void refresh(client.current, generation.current); }}>{refreshing ? 'Refreshing…' : 'Refresh'}</button></p>}
-        {section === 'overview' ? <><div className="fd-dashboard-grid"><div className="fd-column"><Panel title="Attention Queue" eyebrow="Recorded exceptions and pending requests">{!snapshot ? <Unavailable text="Sign in to inspect the queue." /> : !attention.length ? <Unavailable text="No pending or failed bookings in the loaded snapshot." /> : <ul className="fd-queue">{attention.slice(0, 6).map(booking => <li key={booking.id}><span className="fd-tag">{booking.status}</span><span>{booking.referenceCode}</span><small>{formatTime(booking.scheduleAt)}</small></li>)}</ul>}<a href="/admin" className="fd-panel-link">Open Control Tower →</a></Panel><Panel title="Runtime Status" eyebrow="Evidence required"><div className="fd-runtime-grid">{['Production', 'Development', 'Edge Network', 'Mirror (DR)'].map(name => <div key={name}><h3>{name}</h3><strong>—</strong><small>Not verified</small></div>)}</div></Panel>{events}</div>
+        {section === 'overview' ? <><div className="fd-dashboard-grid"><div className="fd-column"><Panel title="Attention Queue" eyebrow="Recorded exceptions and pending requests">{!snapshot ? <Unavailable text="Sign in to inspect the queue." /> : !attention.length ? <Unavailable text="No pending or failed bookings in the loaded snapshot." /> : <ul className="fd-queue">{attention.slice(0, 6).map(booking => <li key={booking.id}><span className="fd-tag">{booking.status}</span><span>{booking.referenceCode}</span><small>{formatTime(booking.scheduleAt)}</small></li>)}</ul>}<Link to="/admin" className="fd-panel-link">Open Control Tower →</Link></Panel><Panel title="Runtime Status" eyebrow="Evidence required"><div className="fd-runtime-grid">{['Production', 'Development', 'Edge Network', 'Mirror (DR)'].map(name => <div key={name}><h3>{name}</h3><strong>—</strong><small>Not verified</small></div>)}</div></Panel>{events}</div>
           <div className="fd-column"><Panel title="Live Operations Map" eyebrow="Antwerp · Driver-reported positions">
             <FounderOperationsMap points={points} caption={!identity ? 'Sign in to see shared positions.'
               : !fresh ? 'Waiting for current operational data.' : points.length ? `${points.length} fresh shared positions` : 'No fresh shared positions.'} />
@@ -219,7 +248,7 @@ export default function FounderDashboard() {
             <p className="fd-note">Revenue data source unavailable.</p>
           </Panel><Panel title="Incident Analysis" eyebrow="Incident data"><Unavailable text="Incident data source unavailable." /></Panel></div>
           <div className="fd-column">{moniPanel}<Panel title="Pending Decisions" eyebrow="Separate governance authority"><Unavailable text="No approval provider connected. No decisions can be approved from this view." /></Panel><Panel title="Strategic Initiatives" eyebrow="Source not connected"><Unavailable text="No verified roadmap or progress records connected." /></Panel></div></div>{systemHealth}</>
-          : section === 'operations' || section === 'control' || section === 'attention' ? <Panel title={activeTitle}>{bookingsTable(section === 'attention' ? attention : snapshot?.bookings ?? [])}<a className="fd-panel-link" href="/admin">Manage bookings in the authorized Admin portal →</a></Panel>
+          : section === 'operations' || section === 'control' || section === 'attention' ? <Panel title={activeTitle}>{bookingsTable(section === 'attention' ? attention : snapshot?.bookings ?? [])}<Link className="fd-panel-link" to="/admin">Manage bookings in the authorized Admin portal →</Link></Panel>
           : section === 'drivers' ? <div className="fd-two-columns"><Panel title="Drivers">{!snapshot ? <Unavailable text="Sign in to load authorized driver observations." /> : !snapshot.drivers.length ? <Unavailable text="No driver observations recorded." /> : <ul className="fd-feed">{snapshot.drivers.map(driver => <li key={driver.id}><strong>{driver.name}</strong><span>{clock - Date.parse(driver.lastSeenAt) > 120000 ? 'unknown' : driver.status}</span><small>{formatTime(driver.lastSeenAt)}</small></li>)}</ul>}</Panel><Panel title="Vehicles">{!snapshot ? <Unavailable text="Sign in to load registered vehicles." /> : !snapshot.vehicles.length ? <Unavailable text="No registered vehicles." /> : <ul className="fd-feed">{snapshot.vehicles.map(vehicle => <li key={vehicle.id}><strong>{vehicle.registration}</strong><span>{vehicle.name}</span><small>{vehicle.fleetType}</small></li>)}</ul>}</Panel></div>
           : section === 'finance' && stagingFinance ? <Panel title="Stripe test payments" eyebrow="Confirmed provider data">
             {!finance ? <Unavailable text="Confirmed test payment data is unavailable." />

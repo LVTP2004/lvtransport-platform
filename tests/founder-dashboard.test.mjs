@@ -5,7 +5,7 @@ import test from 'node:test';
 const require = createRequire(path.join(process.cwd(), 'apps/web/package.json'));
 const { build } = createRequire(require.resolve('vite'))('esbuild');
 const result = await build({ entryPoints: [path.join(process.cwd(), 'apps/web/src/pages/FounderDashboard.tsx')], bundle: true, write: false,
-  platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react', 'react/jsx-runtime', 'react-dom/*'], loader: { '.css': 'empty' }, define: { 'import.meta.env': '{}' } });
+  platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react', 'react/jsx-runtime', 'react-dom/*', 'react-router-dom'], loader: { '.css': 'empty' }, define: { 'import.meta.env': '{"BASE_URL":"/aceptacion-lv/"}' } });
 const module = { exports: {} };
 new Function('require', 'module', 'exports', 'window', result.outputFiles[0].text)(
   require, module, module.exports, { location: { href: 'https://portal.example.invalid/founder/' } },
@@ -15,7 +15,14 @@ const { default: Dashboard, completedInPeriod, currentLocations } = module.expor
 test('unauthenticated Founder presentation exposes no operator data or implied governance authority', () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
-  const markup = renderToStaticMarkup(React.createElement(Dashboard));
+  const { StaticRouter } = require('react-router-dom');
+  const markup = renderToStaticMarkup(React.createElement(StaticRouter, {
+    basename: '/aceptacion-lv/', location: '/aceptacion-lv/founder',
+  }, React.createElement(Dashboard)));
+  assert.match(markup, /href="\/aceptacion-lv\/admin"/);
+  assert.match(markup, /href="\/aceptacion-lv\/"/);
+  assert.match(markup, /src="\/aceptacion-lv\/brand\/lv-logo-header.svg"/);
+  assert.doesNotMatch(markup, /href="\/(?:admin)?"/);
   for (const label of ['Executive Overview', 'Attention Queue', 'MONI CORE ASSISTANT', 'Not connected', 'Financial source not connected']) assert.ok(markup.includes(label), label);
   assert.ok(markup.includes('No approval provider connected. No decisions can be approved from this view.'));
   assert.doesNotMatch(markup, /Leonardo Vannoni|1,248,950|98\.6%|Full Access|Secure · Encrypted · Compliant|\/api\/founder\/assistant/);

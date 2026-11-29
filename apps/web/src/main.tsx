@@ -15,7 +15,9 @@ import Booking from './pages/PublicBooking'
 const RideAccess = React.lazy(() => import('./pages/RideAccess'))
 const AdminAccess = React.lazy(() => import('./pages/OperationsAccess')
   .then(module => ({ default: module.AdminAccess })))
-const acceptance = import.meta.env.MODE === 'staging' && import.meta.env.BASE_URL === '/aceptacion-lv/'
+const acceptance = import.meta.env.MODE === 'staging'
+  && import.meta.env.VITE_LVTP_STAGING_CHECKOUT === 'true'
+  && ['/aceptacion-lv/', '/aceptacion-lv/recorrido/'].includes(import.meta.env.BASE_URL)
 const DriverApplication = React.lazy(() => import('./pages/DriverApplication'))
 const DriverAccess = React.lazy(() => import('./pages/OperationsAccess').then(module => ({ default: module.DriverAccess })))
 const GovernanceAccess = React.lazy(() => import('./pages/OperationsAccess').then(module => ({ default: module.GovernanceAccess })))
