@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { VerifiedOperationsClient } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
 
-type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
+type FareEstimate = { total: number; breakdown?: { base: number; distanceCharge: number; durationCharge: number } };
+const fareMoney = new Intl.NumberFormat('en-BE', { style: 'currency', currency: 'EUR' });
+type Booking = { fareEstimate?: FareEstimate; id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
   customerName?: string; customerPhone?: string; customerEmail?: string; notes?: string; status: string; version: number; location?: { lat: number; lng: number; capturedAt: string; receivedAt?: string } | null; assignment: { driverId: string; vehicleId: string } | null;
   passengerAbsence?: { reason: string; reportedBy: string; reportedAt: string;
     resolution?: { decision: string; reason: string; by: string; at: string } };
@@ -187,6 +189,14 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       {updated && !bookings.length && <p>No bookings loaded.</p>}
       {queue.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
         <h3>{booking.referenceCode} · {booking.status}</h3>
+        {booking.fareEstimate && <dl>
+          <div><dt>Original estimate</dt><dd>{fareMoney.format(booking.fareEstimate.total)}</dd></div>
+          {booking.fareEstimate.breakdown && <>
+            <div><dt>Base fare</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.base)}</dd></div>
+            <div><dt>Distance</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.distanceCharge)}</dd></div>
+            <div><dt>Duration</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.durationCharge)}</dd></div>
+          </>}
+        </dl>}
         {checkoutEnabled && !terminal.has(booking.status) && <form onSubmit={event => {
           event.preventDefault();
           const value = (testFares[booking.id] ?? '').trim();

@@ -100,7 +100,7 @@ export function StagingCheckoutPayment({ id, client, showOnReturn }: { id: strin
       {error && <p role="alert">{error}</p>}
       {payment === undefined && !error && <p role="status">Testbetaling wordt geladen…</p>}
       {payment === null && <p>De testprijs wacht op bevestiging door Control Tower.</p>}
-      {payment && <><p>Testbetaling · {money.format(payment.amountMinor / 100)}</p><p>{labels[payment.status]}</p>
+      {payment && <><p>Bevestigd testtotaal · {money.format(payment.amountMinor / 100)}</p><p role="status">{labels[payment.status]}</p>
         {(payment.status === 'ready' || payment.status === 'expired') && <button type="button" disabled={busy} onClick={() => void pay()}>
           {payment.status === 'expired' ? 'Opnieuw autoriseren met Stripe (test)' : 'Betalen met Stripe (test)'}
         </button>}

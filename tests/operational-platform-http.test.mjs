@@ -82,6 +82,7 @@ test('public booking -> admin assignment -> assigned driver -> completed trip ->
   const vehicle = await f.ready();
   const list = await request('/operations/bookings', 'admin');
   assert.equal(list.body.bookings[0].id, saved.id);
+  assert.deepEqual(list.body.bookings[0].fareEstimate, { total: 29.25, breakdown: { base: 12, distanceCharge: 12, durationCharge: 5.25 } });
   const assigned = await request(`/operations/bookings/${saved.id}/assignment`, 'admin', { driverId: 'driver-one', expectedVersion: 1 }, 'synthetic-assignment');
   assert.equal(assigned.status, 200);
   assert.equal(assigned.body.booking.assignment.vehicleId, vehicle.id);
@@ -91,6 +92,7 @@ test('public booking -> admin assignment -> assigned driver -> completed trip ->
   assert.equal(replay.body.replayed, true);
   const own = await request('/operations/bookings', 'driver-one');
   assert.equal(own.body.bookings[0].id, saved.id);
+  assert.equal(own.body.bookings[0].fareEstimate, undefined);
   let version = 2;
   for (const status of ['accepted', 'en_route', 'arrived', 'in_progress', 'completed']) {
     const result = await request(`/operations/bookings/${saved.id}/status`, 'driver-one', { status, expectedVersion: version }, `synthetic-${status}`);
@@ -208,6 +210,7 @@ test('customer ownership comes from verified UID; public claims/contact cannot c
   const own = (await f.request('/customer/bookings?customerId=customer-two', 'customer-one')).body.bookings;
   assert.equal(own.length, 1);
   assert.notEqual(own[0].referenceCode, forged.body.booking.referenceCode);
+  assert.deepEqual(own[0].fareEstimate, { total: 29.25, breakdown: { base: 12, distanceCharge: 12, durationCharge: 5.25 } });
   assert.deepEqual((await f.request('/customer/bookings', 'customer-two')).body.bookings, []);
   assert.equal((await f.request('/customer/bookings')).status, 401);
   const duplicate = await f.request('/customer/bookings', 'customer-one', body, 'synthetic-own-key');

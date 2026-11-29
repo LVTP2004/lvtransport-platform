@@ -7,7 +7,9 @@ import { StagingCheckoutPayment } from './StagingCheckoutPayment';
 
 export type CustomerConnection = { client: VerifiedOperationsClient; userId: string };
 type Connection = (connection: CustomerConnection | null) => void;
-type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string; status: string; version: number; location?: { lat: number; lng: number; capturedAt: string } | null; assignment?: { driverName?: string; vehicleRegistration?: string } | null };
+type FareEstimate = { total: number; breakdown?: { base: number; distanceCharge: number; durationCharge: number } };
+const fareMoney = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' });
+type Booking = { fareEstimate?: FareEstimate; id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string; status: string; version: number; location?: { lat: number; lng: number; capturedAt: string } | null; assignment?: { driverName?: string; vehicleRegistration?: string } | null };
 const createProvider = () => createLVTransportFirebaseProvider('customer');
 const checkoutEnabled = import.meta.env.MODE === 'staging' && import.meta.env.VITE_LVTP_STAGING_CHECKOUT === 'true';
 
@@ -70,6 +72,14 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
     {bookings.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
       <h3 className="flex flex-wrap items-center gap-2">{booking.referenceCode} <BookingStatus status={booking.status} /></h3>
       <p>{booking.pickup} → {booking.destination}</p><p>{new Date(booking.scheduleAt).toLocaleString('nl-BE', { timeZone: bookingTimeZone })}</p>
+      {booking.fareEstimate && <dl>
+        <div><dt>Oorspronkelijke prijsschatting</dt><dd>{fareMoney.format(booking.fareEstimate.total)}</dd></div>
+        {booking.fareEstimate.breakdown && <>
+          <div><dt>Basistarief</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.base)}</dd></div>
+          <div><dt>Afstand</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.distanceCharge)}</dd></div>
+          <div><dt>Reisduur</dt><dd>{fareMoney.format(booking.fareEstimate.breakdown.durationCharge)}</dd></div>
+        </>}
+      </dl>}
       {booking.assignment && <p>{booking.assignment.driverName} · {booking.assignment.vehicleRegistration}</p>}
       {booking.location && <p>Door chauffeur gemelde positie ({new Date(booking.location.capturedAt).toLocaleTimeString()}):
         {' '}{booking.location.lat.toFixed(5)}, {booking.location.lng.toFixed(5)}
