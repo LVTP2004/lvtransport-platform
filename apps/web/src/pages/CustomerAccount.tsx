@@ -81,6 +81,6 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
   </section>;
 }
 export default function CustomerAccount({ onConnection, revision, suggestedEmail }: { onConnection: Connection; revision: number; suggestedEmail: string }) {
-  return <GoogleLoginBoundary title="Mijn reserveringen" expectedRole="customer" createProvider={createProvider} suggestedEmail={suggestedEmail}
+  return <GoogleLoginBoundary embedded title="Mijn reserveringen" expectedRole="customer" createProvider={createProvider} suggestedEmail={suggestedEmail}
     renderOperations={({ client, identity }) => <CustomerBookings client={client} userId={identity.userId} onConnection={onConnection} revision={revision} />} />;
 }

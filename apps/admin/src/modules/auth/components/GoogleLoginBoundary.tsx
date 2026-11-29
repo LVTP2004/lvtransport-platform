@@ -25,18 +25,27 @@ const microsoftCopy = {
   },
 };
 
-function microsoftError(error: unknown, labels: typeof microsoftCopy.en): string {
+function microsoftError(error: unknown, labels: typeof microsoftCopy.en, language: 'nl' | 'en'): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   switch (code) {
     case 'auth/account-exists-with-different-credential': return labels.conflict;
     case 'auth/credential-already-in-use': return labels.inUse;
     case 'auth/operation-not-allowed': return labels.unavailable;
     case 'auth/requires-recent-login': return labels.recentLogin;
-    default: return loginErrorMessage(error);
+    default: return loginErrorMessage(error, language);
   }
 }
 
-function loginErrorMessage(error: unknown): string {
+function loginErrorMessage(error: unknown, language: 'nl' | 'en'): string {
+  if (language === 'nl') {
+    if (error instanceof OperationsRequestError && error.code === 'PORTAL_ACCESS_DENIED') {
+      return 'Dit geverifieerde account heeft geen toegang tot dit portaal.';
+    }
+    if (error instanceof OperationsRequestError && error.status === 401) {
+      return 'LVTransport kon uw sessie niet verifiëren. Meld u opnieuw aan.';
+    }
+    return 'Aanmelden is niet gelukt. Controleer uw verbinding en probeer opnieuw.';
+  }
   if (error instanceof OperationsRequestError) {
     if (error.code === 'PORTAL_ACCESS_DENIED') return 'The verified account does not have access to this panel.';
     if (error.status === 401) return 'LVTransport could not verify the session (HTTP 401).';
@@ -54,13 +63,14 @@ function loginErrorMessage(error: unknown): string {
 }
 
 /** Only a verified API session can mount the operational child. */
-export function GoogleLoginBoundary({ title, createProvider, expectedRole, renderOperations, suggestedEmail, signInMessage }: {
+export function GoogleLoginBoundary({ title, createProvider, expectedRole, renderOperations, suggestedEmail, signInMessage, embedded = false }: {
   title: string;
   createProvider: () => FirebaseAuthProvider;
   expectedRole: 'admin' | 'driver' | 'customer';
   renderOperations: (connection: Connected) => ReactNode;
   suggestedEmail?: string;
   signInMessage?: string;
+  embedded?: boolean;
 }) {
   const clientRef = useRef<VerifiedOperationsClient | null>(null);
   const pending = useRef(false);
@@ -78,7 +88,7 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
     const client = new VerifiedOperationsClient(provider, apiBase, expectedRole, fetch, () => {
       if (alive.current && clientRef.current === client) {
         setConnection(null);
-        setError('Your session is no longer authorized. Sign in again.');
+        setError(language === 'nl' ? 'Uw sessie is niet meer geldig. Meld u opnieuw aan.' : 'Your session is no longer authorized. Sign in again.');
       }
     });
     return client;
@@ -105,7 +115,7 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
         if (cause instanceof OperationsRequestError && cause.status === 403) {
           await client?.disconnect().catch(() => {});
         }
-        if (!cancelled) setError(loginErrorMessage(cause));
+        if (!cancelled) setError(loginErrorMessage(cause, language));
       } finally {
         if (!cancelled) setBusy(false);
       }
@@ -118,7 +128,7 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
       clientRef.current = null;
       void client?.disconnect(false).catch(() => {});
     };
-  }, [createProvider, expectedRole]);
+  }, [createProvider, expectedRole, language]);
 
   async function login(emailSignIn?: EmailSignIn, remember = false, oauth: PortalOAuthProvider = 'google', emailCode?: EmailCodeSignIn) {
     if (pending.current || busy) return;
@@ -139,7 +149,7 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
     } catch (cause) {
       if (!alive.current || (client && clientRef.current !== client)) return;
       await client?.disconnect().catch(() => {});
-      if (alive.current) { setConnection(null); setError(oauth === 'microsoft' ? microsoftError(cause, microsoft) : loginErrorMessage(cause)); }
+      if (alive.current) { setConnection(null); setError(oauth === 'microsoft' ? microsoftError(cause, microsoft, language) : loginErrorMessage(cause, language)); }
     } finally {
       pending.current = false;
       if (alive.current) setBusy(false);
@@ -152,7 +162,7 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
     setConnection(null);
     setMicrosoftLinked(false);
     try { await client?.disconnect(); }
-    catch { if (alive.current) setError('Sign-out could not be confirmed.'); }
+    catch { if (alive.current) setError(language === 'nl' ? 'Afmelden kon niet worden bevestigd.' : 'Sign-out could not be confirmed.'); }
     finally { pending.current = false; if (alive.current) setBusy(false); }
   }
   async function linkMicrosoft() {
@@ -164,14 +174,16 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
       await connection.client.linkMicrosoftAccount(connection.identity.userId);
       if (alive.current) setMicrosoftLinked(true);
     } catch (cause) {
-      if (alive.current) setError(microsoftError(cause, microsoft));
+      if (alive.current) setError(microsoftError(cause, microsoft, language));
     } finally {
       pending.current = false;
       if (alive.current) setBusy(false);
     }
   }
-  return <main className="min-h-screen bg-zinc-950 p-6 text-white">
-    <h1 className="text-3xl mb-4">{title}</h1>
+  const Container = embedded ? 'section' : 'main';
+  const Heading = embedded ? 'h2' : 'h1';
+  return <Container className="min-h-screen bg-zinc-950 p-6 text-white" lang={language}>
+    <Heading className="text-3xl mb-4">{title}</Heading>
     <p role="status">{expectedRole === 'customer' ? (connection ? 'Uw account is verbonden.' : signInMessage ?? 'Meld u aan om uw eigen reserveringen te bekijken.')
       : connection ? 'Operational access verified by the server.' : 'Sign in to access this panel.'}</p>
     {error && <p role="alert">{error}</p>}
@@ -189,5 +201,5 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
         {microsoft.link}
       </button>)}
     {connection && renderOperations(connection)}
-  </main>;
+  </Container>;
 }
