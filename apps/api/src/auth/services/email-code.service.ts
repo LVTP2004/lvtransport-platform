@@ -111,10 +111,11 @@ export function createEmailCodeService({ signingKey, lookup, send, mintSession }
     async redeem(email: string, portal: EmailCodePortal, challengeId: string, code: string) {
       const entry = challenges.get(challengeId);
       if (!entry || entry.expiresAt <= now() || entry.portal !== portal || entry.emailKey !== hash(email)) return;
+      if (!entry.recipientId) return;
       entry.attempts++;
       const matches = timingSafeEqual(Buffer.from(entry.digest, 'hex'), Buffer.from(hash(challengeId, code), 'hex'));
       if (matches || entry.attempts >= maxAttempts) challenges.delete(challengeId);
-      if (!matches || !entry.recipientId) return;
+      if (!matches) return;
       const recipient = await lookup(email);
       if (eligible(recipient, email, portal) && recipient.uid === entry.recipientId && entry.expiresAt > now()) {
         return mintSession(recipient.uid);

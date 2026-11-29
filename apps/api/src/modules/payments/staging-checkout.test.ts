@@ -248,6 +248,84 @@ test('signed Checkout deliveries survive restart and retry without processing du
   assert.deepEqual(reconciled, ['cs_test_1', 'cs_test_1']);
 });
 
+test('a delayed signed Checkout delivery recovered after restart preserves the newer capture', async t => {
+  const f = await fixture(t);
+  const inbox = await mkdtemp(join(tmpdir(), 'lvtp-checkout-recovery-'));
+  t.after(() => rm(inbox, { recursive: true, force: true }));
+  const secret = 'whsec_fixture';
+  const finance = '/operations/staging-checkout/finance';
+
+  async function start() {
+    const webhooks = createStagingCheckoutWebhooks(inbox, secret);
+    // Run each worker pass explicitly so shutdown falls between acknowledgement and reconciliation.
+    const interval = t.mock.method(globalThis, 'setInterval', (_sweep: () => Promise<void>) => ({ unref() {} }));
+    const starting = f.start(webhooks);
+    interval.mock.restore();
+    const app = await starting;
+    const [sweep] = interval.mock.calls[0].arguments;
+    return { ...app, sweep };
+  }
+  async function send(origin: string, id: string, type: string, created: number, paymentStatus: string) {
+    const body = JSON.stringify({ id, object: 'event', type, livemode: false, created,
+      data: { object: { id: f.sessions[0].id, object: 'checkout.session', payment_status: paymentStatus } } });
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = createHmac('sha256', secret).update(timestamp + '.' + body).digest('hex');
+    const response = await fetch(origin + '/staging-checkout/webhook', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': 't=' + timestamp + ',v1=' + signature },
+      body,
+    });
+    assert.equal(response.status, 204);
+  }
+  async function delivery(id: string) {
+    return JSON.parse(await readFile(join(inbox, id + '.json'), 'utf8'));
+  }
+
+  const initial = await start();
+  const older = 'evt_delayed';
+  const newer = 'evt_newer';
+  const created = Math.floor(Date.now() / 1000) - 10;
+  let captured;
+  let newerDelivery;
+  let pendingDelivery;
+  try {
+    assert.equal((await initial.call(confirm, 'admin', {})).status, 200);
+    assert.equal((await initial.call(customer, 'customer', accepts(3525, 1))).status, 200);
+    f.authorize(0);
+    await f.setRide('completed');
+    await send(initial.origin, newer, 'checkout.session.async_payment_succeeded', created + 1, 'paid');
+    await initial.sweep();
+    newerDelivery = await delivery(newer);
+    assert.ok(newerDelivery.processedAt);
+    captured = await initial.call(finance, 'founder');
+    assert.equal(captured.status, 200);
+    assert.deepEqual(captured.body.totals, { capturedMinor: 3525, refundedMinor: 0, netMinor: 3525 });
+    assert.deepEqual(captured.body.payments.map((payment: { receipt: string }) => payment.receipt), ['pi_1']);
+
+    await send(initial.origin, older, 'checkout.session.completed', created, 'unpaid');
+    pendingDelivery = await delivery(older);
+    assert.equal(pendingDelivery.processedAt, undefined);
+  } finally {
+    await initial.close();
+  }
+
+  const restarted = await start();
+  t.after(restarted.close);
+  assert.deepEqual(await delivery(older), pendingDelivery);
+  await restarted.sweep();
+  const recovered = await delivery(older);
+  assert.ok(recovered.processedAt);
+  assert.deepEqual(await restarted.call(finance, 'founder'), captured);
+
+  await send(restarted.origin, older, 'checkout.session.completed', created, 'unpaid');
+  assert.deepEqual(await delivery(older), recovered);
+  await restarted.sweep();
+  assert.deepEqual(await delivery(older), recovered);
+  assert.deepEqual(await delivery(newer), newerDelivery);
+  assert.deepEqual((await restarted.call(customer, 'customer')).body.payment,
+    { status: 'captured', amountMinor: 3525, revision: 1, receipt: 'pi_1' });
+  assert.deepEqual(f.writes.map(entry => entry.operation), ['sessions', 'capture']);
+});
+
 test('a revised fare cancels the old authorization and only captures the newly accepted amount', async t => {
   const f = await fixture(t);
   const app = await f.start();
