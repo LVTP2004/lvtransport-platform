@@ -152,7 +152,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     {[...bookings].sort((a, b) => Number(b.id === activeBooking?.id) - Number(a.id === activeBooking?.id)).map(booking =>
       <article key={booking.id} className="lv-operations-panel space-y-3">
       {booking.id === activeBooking?.id && <h2>Huidige rit</h2>}
-      <h3>{booking.referenceCode} · {booking.status}</h3>
+      <h3>{booking.referenceCode} · <span role="status">{booking.status}</span></h3>
       <p>{new Date(booking.scheduleAt).toLocaleString()}</p>
       <p>{booking.pickup} → {booking.destination}</p>
       {booking.id === activeBooking?.id && <a className="btn-primary inline-flex" target="_blank" rel="noreferrer"
@@ -191,7 +191,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
         <option value="">Selecteer geregistreerd voertuig</option>
         {vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.registration} · {vehicle.name}</option>)}
       </select></label>
-      <p>Beschikbaarheid: {available ? 'Bevestigd' : 'Niet aangemeld'}</p>
+      <p role="status">Beschikbaarheid: {available ? 'Bevestigd' : 'Niet aangemeld'}</p>
       <button disabled={busy || !selectedVehicle} onClick={() => void run(async () => {
         const availability = available ? 'unavailable' : 'available';
         await client.request('/operations/drivers/me/presence', { body: { availability, vehicleId: selectedVehicle } });

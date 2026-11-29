@@ -41,3 +41,22 @@ for (const app of ['admin', 'driver']) {
     assert.match(html, /src="\/src\/main\.tsx"/);
   });
 }
+
+test('Ride embeds sign-in under one main landmark and one page heading', async () => {
+  const webRequire = createRequire(path.join(root, 'apps/web/package.json'));
+  const result = await build({
+    entryPoints: [path.join(root, 'apps/web/src/pages/RideAccess.tsx')],
+    bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic',
+    external: ['react', 'react/*', 'react-router-dom'], define: { 'import.meta.env': '{}' },
+  });
+  const module = { exports: {} };
+  new Function('require', 'module', 'window', result.outputFiles[0].text)(
+    webRequire, module, { location: { href: 'https://portal.example.invalid/ride' } },
+  );
+  const { StaticRouter } = webRequire('react-router-dom');
+  const html = renderToStaticMarkup(React.createElement(StaticRouter, { location: '/ride' },
+    React.createElement(module.exports.default)));
+  assert.equal((html.match(/<main\b/g) ?? []).length, 1);
+  assert.equal((html.match(/<h1\b/g) ?? []).length, 1);
+  assert.match(html, /<h2[^>]*>Mijn reserveringen<\/h2>/);
+});
