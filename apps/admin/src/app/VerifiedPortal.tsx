@@ -301,5 +301,5 @@ const createAdminGoogleProvider = () => createLVTransportFirebaseProvider('admin
 // The boundary verifies the server identity before mounting persisted booking operations.
 export function App() {
   return <GoogleLoginBoundary title="Admin Login" createProvider={createAdminGoogleProvider} expectedRole="admin"
-    renderOperations={({ client }) => <BookingOperations client={client} />} />;
+    renderOperations={({ client, identity }) => <BookingOperations client={client} identity={identity} />} />;
 }
