@@ -47,11 +47,19 @@ export function createBookingOperations(
   function requireApplicant(actor: VerifiedIdentity) {
     requireValue(actor.status === 'active' && (actor.role === 'driver' || actor.role === 'customer'), 403, 'APPLICANT_REQUIRED');
   }
+  function fareEstimate(booking: BookingRecord) {
+    const quote = booking.fareQuote;
+    if (!quote || !Number.isFinite(quote.fareTotal) || quote.fareTotal < 0) return undefined;
+    const { base, distanceCharge, durationCharge } = quote.breakdown ?? {};
+    const breakdown = [base, distanceCharge, durationCharge].every(value => Number.isFinite(value) && value >= 0)
+      ? { base, distanceCharge, durationCharge } : undefined;
+    return { total: quote.fareTotal, breakdown };
+  }
   function bookingView(booking: BookingRecord, includeEmail = false) {
     return { id: booking.id, referenceCode: booking.referenceCode, pickup: booking.pickup,
       destination: booking.destination, scheduleAt: booking.scheduleAt, serviceType: booking.serviceType,
       customerName: booking.customerName, customerPhone: booking.customerPhone, notes: booking.notes,
-      ...(includeEmail ? { customerEmail: booking.customerEmail } : {}), status: booking.lifecycle.state, version: booking.lifecycle.version,
+      ...(includeEmail ? { customerEmail: booking.customerEmail, fareEstimate: fareEstimate(booking) } : {}), status: booking.lifecycle.state, version: booking.lifecycle.version,
       assignment: booking.assignment ?? null, location: locationFor(booking),
       ...(booking.passengerAbsence ? { passengerAbsence: booking.passengerAbsence } : {}),
       transitions: booking.lifecycle.transitions.map(entry => ({ ...entry })) };
@@ -153,7 +161,7 @@ export function createBookingOperations(
       const store = repository.snapshot();
       return store.bookings.filter(booking => booking.customerIdentityVerified === true && booking.customerId === actor.userId)
         .map(booking => ({ id: booking.id, referenceCode: booking.referenceCode, pickup: booking.pickup,
-          destination: booking.destination, scheduleAt: booking.scheduleAt,
+          destination: booking.destination, scheduleAt: booking.scheduleAt, fareEstimate: fareEstimate(booking),
           status: booking.lifecycle.state, version: booking.lifecycle.version, location: locationFor(booking),
           assignment: booking.assignment ? {
             driverName: store.drivers?.[booking.assignment.driverId]?.name,
