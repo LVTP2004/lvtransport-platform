@@ -209,8 +209,14 @@ test('staging entry point keeps email code routes disabled without valid explici
 test('staging entry point rejects unsafe Firebase and Stripe configuration', t => {
   const { start } = fixture(t);
   assert.throws(() => start({ ...smtp, LVTP_FIREBASE_MODE: 'production' }), /Isolated staging project/);
-  assert.throws(() => start({ ...smtp, LVTP_STAGING_FIREBASE_PROJECT_ID: 'lv-tranport' }), /Isolated staging project/);
-  assert.throws(() => start({ ...smtp, FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' }), /Isolated staging project/);
-  assert.throws(() => start({ ...smtp, LVTP_STAGING_FIREBASE_PROJECT_ID: 'other-staging' }), /Staging credential project mismatch/);
+  for (const overrides of [
+    { LVTP_STAGING_FIREBASE_PROJECT_ID: 'lv-tranport' },
+    { GCLOUD_PROJECT: 'lv-tranport' },
+    { GOOGLE_CLOUD_PROJECT: 'lv-tranport' },
+    { FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' },
+  ]) {
+    assert.throws(() => start({ ...smtp, ...overrides }), /Invalid isolated Firebase staging configuration/);
+  }
+  assert.throws(() => start({ ...smtp, LVTP_STAGING_FIREBASE_PROJECT_ID: 'other-staging' }), /Staging Firebase service account project mismatch/);
   assert.throws(() => start({ ...smtp, STRIPE_TEST_SECRET_KEY: 'sk_live_Synthetic' }), /requires a Stripe test key/);
 });

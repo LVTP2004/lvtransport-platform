@@ -1,11 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { createFirebaseEmailCodeService } from './auth/services/email-code.service.js';
+import { assertStagingFirebaseCredentials, resolveFirebaseProject } from './auth/services/firebase-admin-bootstrap.js';
 import { createFirebaseIdentityVerifier } from './auth/services/firebase-identity-verifier.js';
 import { FileBookingRepository } from './modules/bookings/repository.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
@@ -20,17 +22,79 @@ import { createCustomerAccountRoutes } from './routes/v1/customer-account.routes
 import { createCustomerBookingRoutes } from './routes/v1/customer-booking.routes.js';
 import { logger } from './utils/logger.js';
 
-const { LVTP_FIREBASE_MODE, LVTP_STAGING_FIREBASE_PROJECT_ID: projectId, GOOGLE_APPLICATION_CREDENTIALS: credentials,
+function storageStat(path: string) {
+  try { return lstatSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function unsafeStorage(path: string): never {
+  throw new Error(`Unsafe staging Checkout storage path: ${path}`);
+}
+
+function stagingDataRoot(configured: string | undefined) {
+  const { homedir, uid } = userInfo();
+  const stateRoot = resolve(homedir, '.local/state');
+  const dataRoot = configured === undefined ? resolve(process.cwd()) : configured;
+  if (configured === undefined) {
+    if (!dataRoot.startsWith('/tmp/lvtp-checkout-')) {
+      throw new Error('A dedicated temporary Checkout store is required when LVTP_STAGING_DATA_DIR is unset');
+    }
+  } else if (!isAbsolute(dataRoot) || resolve(dataRoot) !== dataRoot || dirname(dataRoot) !== stateRoot
+      || !/^lvtp-checkout-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(basename(dataRoot))) {
+    throw new Error('LVTP_STAGING_DATA_DIR must be an absolute path to a dedicated lvtp-checkout-* directory in the account home under .local/state');
+  }
+
+  // Check parents from the top down so a link is rejected before resolving anything below it.
+  const parents: string[] = [];
+  for (let path = dirname(dataRoot); path !== '/'; path = dirname(path)) parents.unshift(path);
+  for (const path of parents) {
+    const stat = storageStat(path);
+    if (!stat?.isDirectory()) unsafeStorage(path);
+    if (configured === undefined && path === '/tmp') {
+      // Sticky /tmp protects a private legacy fixture from other local users.
+      if ((stat.mode & 0o022) && !(stat.mode & 0o1000)) unsafeStorage(path);
+    } else {
+      const ownerAllowed = stat.uid === uid || (configured !== undefined
+        && path !== homedir && !path.startsWith(homedir + '/') && stat.uid === 0);
+      if (!ownerAllowed || (stat.mode & 0o022)) unsafeStorage(path);
+    }
+  }
+
+  const root = storageStat(dataRoot);
+  if (!root?.isDirectory() || root.uid !== uid || (root.mode & 0o7777) !== 0o700) unsafeStorage(dataRoot);
+
+  function checkFile(path: string) {
+    const stat = storageStat(path);
+    // Accept owner-only read or read/write. Reject alternate names for the same inode.
+    if (stat && (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1
+        || !(stat.mode & 0o400) || (stat.mode & 0o7177))) unsafeStorage(path);
+  }
+
+  for (const name of ['bookings.json', 'stripe-webhook-secret', 'refund-approver-uids']) {
+    checkFile(resolve(dataRoot, name));
+  }
+  for (const name of ['checkout', 'checkout-webhooks']) {
+    const path = resolve(dataRoot, name);
+    const stat = storageStat(path);
+    if (!stat) continue;
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o700) unsafeStorage(path);
+    for (const file of readdirSync(path)) checkFile(resolve(path, file));
+  }
+  return dataRoot;
+}
+
+const { LVTP_FIREBASE_MODE, LVTP_STAGING_DATA_DIR, GOOGLE_APPLICATION_CREDENTIALS: credentials,
   STRIPE_TEST_SECRET_KEY: key, STRIPE_STAGING_CHECKOUT_ORIGIN: origin, PORT } = process.env;
 const port = Number(PORT);
-if (LVTP_FIREBASE_MODE !== 'staging' || !projectId || projectId === 'lv-tranport' || !credentials || !origin || !isStagingCheckoutOrigin(origin)
-  || !Number.isInteger(port) || port < 1024 || port > 65535 || process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+if (LVTP_FIREBASE_MODE !== 'staging' || !origin || !isStagingCheckoutOrigin(origin)
+  || !Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error('Isolated staging project, approved return URL and port are required');
 }
-const account = JSON.parse(readFileSync(credentials, 'utf8'));
-if (account.type !== 'service_account' || account.project_id !== projectId) throw new Error('Staging credential project mismatch');
-const dataRoot = resolve(process.cwd());
-if (!dataRoot.startsWith('/tmp/lvtp-checkout-')) throw new Error('A dedicated temporary Checkout store is required');
+const projectId = resolveFirebaseProject(process.env);
+assertStagingFirebaseCredentials(projectId, credentials);
+const dataRoot = stagingDataRoot(LVTP_STAGING_DATA_DIR);
 
 const auth = getAuth(initializeApp({ projectId, credential: applicationDefault() }));
 const verify = createFirebaseIdentityVerifier(auth, projectId);
