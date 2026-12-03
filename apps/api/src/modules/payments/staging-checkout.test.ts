@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { IncomingMessage, ServerResponse } from 'node:http';
@@ -20,6 +20,7 @@ async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'lvtp-checkout-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, 'bookings.json');
+  const checkoutDirectory = join(root, 'checkout');
   async function setRide(status: string, fareQuote: object | null = { fareTotal: 35.25 }) {
     await writeFile(path, JSON.stringify({ bookings: [{
       id: 'ride', referenceCode: '12345', status, lifecycle: { state: status, version: 1, transitions: [] },
@@ -79,7 +80,7 @@ async function fixture(t: TestContext) {
     const app = express();
     if (webhooks) app.use(webhooks.router);
     app.use(express.json());
-    app.use(createStagingCheckout(new FileBookingRepository(path), join(root, 'checkout'), 'sk_test_fixture',
+    app.use(createStagingCheckout(new FileBookingRepository(path), checkoutDirectory, 'sk_test_fixture',
       'http://localhost:43210', verifier, verifier, fakeStripe, webhooks, new Set(['finance'])));
     app.use('/operations', createBookingOperationsRoutes(verifier, createBookingOperations(new FileBookingRepository(path)), true));
     return app;
@@ -103,7 +104,7 @@ async function fixture(t: TestContext) {
       },
     };
   }
-  return { sessions, writes, providerCalls, start, createApp, setRide, authorize(index: number) {
+  return { checkoutDirectory, sessions, writes, providerCalls, start, createApp, setRide, authorize(index: number) {
     const session = sessions[index];
     session.status = 'complete';
     session.payment_intent = { id: 'pi_' + (index + 1), status: 'requires_capture', amount: session.amount_total, currency: 'eur',
@@ -116,10 +117,17 @@ const accepts = (expectedAmountMinor: number, expectedRevision: number) => ({ ex
 
 // Exercise the real Express routes with temporary stores and no listening socket.
 function dispatch(app: ReturnType<typeof express>) {
-  return (route: string, actor: string, body?: object) => new Promise<{ status: number; body: any }>(resolve => {
+  return (route: string, actor: string, body?: object, headers?: Record<string, string>) => new Promise<{ status: number; body: any }>(resolve => {
+    const raw = Buffer.isBuffer(body);
     const req = Object.assign(new IncomingMessage(new Socket()), {
-      method: body ? 'POST' : 'GET', url: route, headers: { authorization: 'Bearer ' + actor }, body,
+      method: body ? 'POST' : 'GET', url: route,
+      headers: { authorization: 'Bearer ' + actor, ...headers },
+      body: raw ? undefined : body,
     });
+    if (raw) {
+      req.push(body);
+      req.push(null);
+    }
     const res = new ServerResponse(req);
     res.end = ((data?: string | Buffer) => {
       const json = String(res.getHeader('Content-Type')).startsWith('application/json');
@@ -155,8 +163,9 @@ test('persisted fare reads respect portal roles and separate estimates, revision
   assert.equal(f.providerCalls.length, 0);
 
   assert.equal((await call(confirm, 'admin', {})).body.amountMinor, 3525);
-  assert.equal((await call(confirm, 'admin', { amountMinor: 4210 })).body.revision, 2);
-  const confirmed = { amountMinor: 4210, revision: 2 };
+  const supplements = [{ label: 'Extra stop', amountMinor: 500 }];
+  assert.equal((await call(confirm, 'admin', { amountMinor: 4210, supplements })).body.revision, 2);
+  const confirmed = { amountMinor: 4210, revision: 2, supplements };
   assert.deepEqual((await call(confirm, 'admin')).body.confirmedFare, confirmed);
   assert.deepEqual((await call(finance, 'founder')).body.fares, [{ ...founderFare, confirmedFare: confirmed }]);
   assert.equal(f.providerCalls.length, 0);
@@ -164,7 +173,7 @@ test('persisted fare reads respect portal roles and separate estimates, revision
   assert.equal((await call(customer, 'customer', accepts(4210, 2))).status, 200);
   f.authorize(0);
   await f.setRide('completed', quote);
-  assert.equal((await call(customer, 'customer')).body.payment.status, 'captured');
+  assert.deepEqual((await call(customer, 'customer')).body.payment, { status: 'captured', ...confirmed, receipt: 'pi_1' });
   const refunds = '/operations/staging-checkout/ride/refunds';
   assert.equal((await call(refunds, 'admin', { requestId: 'partial-refund', amountMinor: 1000, reason: 'Synthetic refund' })).status, 200);
   assert.equal((await call(refunds + '/partial-refund/approve', 'finance', {})).status, 200);
@@ -192,6 +201,51 @@ test('older bookings expose only the estimate fields that were persisted', async
   assert.equal((await call(confirm, 'admin', {})).status, 409);
   assert.equal((await call(confirm, 'admin', { amountMinor: 4210 })).body.amountMinor, 4210);
   assert.equal(f.providerCalls.length, 0);
+});
+
+test('included supplements are validated and a changed breakdown requires fresh approval even at the same total', async t => {
+  const f = await fixture(t);
+  const call = dispatch(f.createApp());
+  const supplements = [{ label: 'Extra stop', amountMinor: 500 }, { label: 'Waiting time', amountMinor: 250 }];
+  const fare = { amountMinor: 3525, revision: 1, supplements };
+  for (const invalid of [null, {}, Array(11).fill(supplements[0]), [{ label: ' ', amountMinor: 1 }],
+    [{ label: 'x'.repeat(81), amountMinor: 1 }], [{ label: 'Invalid', amountMinor: 1.5 }],
+    [{ label: 'Invalid', amountMinor: 0 }], [{ label: 'Invalid', amountMinor: 3526 }],
+    [{ label: 'Extra stop', amountMinor: 3525 }, { label: 'Waiting time', amountMinor: 1 }]]) {
+    assert.equal((await call(confirm, 'admin', { supplements: invalid })).status, 400);
+  }
+  assert.equal((await call(confirm, 'customer', { supplements })).status, 403);
+  assert.deepEqual((await call(confirm, 'admin', { supplements: [{ ...supplements[0], label: ' Extra stop ' }, supplements[1]] })).body,
+    { success: true, ...fare });
+  assert.deepEqual((await call(confirm, 'admin', {})).body, { success: true, ...fare });
+  assert.equal((await call(confirm, 'admin', { amountMinor: 749 })).status, 409);
+  assert.deepEqual((await call(customer, 'customer')).body.payment, { status: 'ready', ...fare });
+  assert.equal((await call(customer, 'customer', accepts(3525, 1))).status, 200);
+  f.authorize(0);
+  assert.deepEqual((await call(confirm, 'admin', { supplements })).body, { success: true, ...fare });
+  assert.equal(f.sessions[0].payment_intent?.status, 'requires_capture');
+
+  const revised = { amountMinor: 3525, revision: 2, supplements: [{ label: 'Extra stop', amountMinor: 750 }] };
+  assert.deepEqual((await call(confirm, 'admin', { supplements: revised.supplements })).body, { success: true, ...revised });
+  assert.equal(f.sessions[0].payment_intent?.status, 'canceled');
+  const afterRestart = dispatch(f.createApp());
+  assert.deepEqual((await afterRestart(customer, 'customer')).body.payment, { status: 'ready', ...revised });
+  assert.equal((await afterRestart(customer, 'customer', accepts(3525, 1))).status, 409);
+  assert.equal((await afterRestart(customer, 'customer', accepts(3525, 2))).status, 200);
+  assert.equal(f.sessions[1].amount_total, 3525);
+
+  const cleared = { amountMinor: 3525, revision: 3 };
+  assert.deepEqual((await afterRestart(confirm, 'admin', { supplements: [] })).body, { success: true, ...cleared });
+  assert.equal(f.sessions[1].status, 'expired');
+  assert.deepEqual((await afterRestart(customer, 'customer')).body.payment, { status: 'ready', ...cleared });
+  assert.equal((await afterRestart(customer, 'customer', accepts(3525, 2))).status, 409);
+
+  const recordFile = join(f.checkoutDirectory, createHash('sha256').update('ride').digest('hex') + '.json');
+  const record = JSON.parse(await readFile(recordFile, 'utf8'));
+  assert.deepEqual(record.previous, [fare, revised].map((item, index) => ({
+    amount: item.amountMinor, revision: item.revision, session: f.sessions[index].id, supplements: item.supplements,
+  })));
+  assert.deepEqual(f.writes.map(entry => entry.operation), ['sessions', 'cancel', 'sessions', 'expire']);
 });
 
 test('staging refunds require separate finance approval and preserve the remaining balance across retries', async t => {
@@ -343,25 +397,26 @@ test('a delayed signed Checkout delivery recovered after restart preserves the n
   t.after(() => rm(inbox, { recursive: true, force: true }));
   const secret = 'whsec_fixture';
   const finance = '/operations/staging-checkout/finance';
+  const supplements = [{ label: 'Waiting time', amountMinor: 250 }];
 
-  async function start() {
+  function start() {
     const webhooks = createStagingCheckoutWebhooks(inbox, secret);
-    // Run each worker pass explicitly so shutdown falls between acknowledgement and reconciliation.
+    // Run each worker pass explicitly so the app is recreated between acknowledgement and reconciliation.
     const interval = t.mock.method(globalThis, 'setInterval', (_sweep: () => Promise<void>) => ({ unref() {} }));
-    const starting = f.start(webhooks);
-    interval.mock.restore();
-    const app = await starting;
-    const [sweep] = interval.mock.calls[0].arguments;
-    return { ...app, sweep };
+    try {
+      const call = dispatch(f.createApp(webhooks));
+      const [sweep] = interval.mock.calls[0].arguments;
+      return { call, sweep };
+    } finally { interval.mock.restore(); }
   }
-  async function send(origin: string, id: string, type: string, created: number, paymentStatus: string) {
-    const body = JSON.stringify({ id, object: 'event', type, livemode: false, created,
-      data: { object: { id: f.sessions[0].id, object: 'checkout.session', payment_status: paymentStatus } } });
+  async function send(call: ReturnType<typeof dispatch>, id: string, type: string, created: number, paymentStatus: string, sessionId = f.sessions[1].id) {
+    const body = Buffer.from(JSON.stringify({ id, object: 'event', type, livemode: false, created,
+      data: { object: { id: sessionId, object: 'checkout.session', payment_status: paymentStatus } } }));
     const timestamp = Math.floor(Date.now() / 1000);
-    const signature = createHmac('sha256', secret).update(timestamp + '.' + body).digest('hex');
-    const response = await fetch(origin + '/staging-checkout/webhook', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': 't=' + timestamp + ',v1=' + signature },
-      body,
+    const signature = createHmac('sha256', secret).update(timestamp + '.').update(body).digest('hex');
+    const response = await call('/staging-checkout/webhook', '', body, {
+      'content-type': 'application/json', 'content-length': String(body.length),
+      'stripe-signature': 't=' + timestamp + ',v1=' + signature,
     });
     assert.equal(response.status, 204);
   }
@@ -369,50 +424,50 @@ test('a delayed signed Checkout delivery recovered after restart preserves the n
     return JSON.parse(await readFile(join(inbox, id + '.json'), 'utf8'));
   }
 
-  const initial = await start();
+  const initial = start();
   const older = 'evt_delayed';
   const newer = 'evt_newer';
+  const superseded = 'evt_superseded';
   const created = Math.floor(Date.now() / 1000) - 10;
-  let captured;
-  let newerDelivery;
-  let pendingDelivery;
-  try {
-    assert.equal((await initial.call(confirm, 'admin', {})).status, 200);
-    assert.equal((await initial.call(customer, 'customer', accepts(3525, 1))).status, 200);
-    f.authorize(0);
-    await f.setRide('completed');
-    await send(initial.origin, newer, 'checkout.session.async_payment_succeeded', created + 1, 'paid');
-    await initial.sweep();
-    newerDelivery = await delivery(newer);
-    assert.ok(newerDelivery.processedAt);
-    captured = await initial.call(finance, 'founder');
-    assert.equal(captured.status, 200);
-    assert.deepEqual(captured.body.totals, { capturedMinor: 3525, refundedMinor: 0, netMinor: 3525 });
-    assert.deepEqual(captured.body.payments.map((payment: { receipt: string }) => payment.receipt), ['pi_1']);
+  assert.equal((await initial.call(confirm, 'admin', {})).status, 200);
+  assert.equal((await initial.call(customer, 'customer', accepts(3525, 1))).status, 200);
+  assert.equal((await initial.call(confirm, 'admin', { supplements })).body.revision, 2);
+  assert.equal((await initial.call(customer, 'customer', accepts(3525, 2))).status, 200);
+  f.authorize(1);
+  await f.setRide('completed');
+  await send(initial.call, newer, 'checkout.session.async_payment_succeeded', created + 1, 'paid');
+  await initial.sweep();
+  const newerDelivery = await delivery(newer);
+  assert.ok(newerDelivery.processedAt);
+  const captured = await initial.call(finance, 'founder');
+  assert.equal(captured.status, 200);
+  assert.deepEqual(captured.body.totals, { capturedMinor: 3525, refundedMinor: 0, netMinor: 3525 });
+  assert.deepEqual(captured.body.payments.map((payment: { receipt: string }) => payment.receipt), ['pi_2']);
 
-    await send(initial.origin, older, 'checkout.session.completed', created, 'unpaid');
-    pendingDelivery = await delivery(older);
-    assert.equal(pendingDelivery.processedAt, undefined);
-  } finally {
-    await initial.close();
-  }
+  await send(initial.call, older, 'checkout.session.completed', created, 'unpaid');
+  const pendingDelivery = await delivery(older);
+  assert.equal(pendingDelivery.processedAt, undefined);
+  await send(initial.call, superseded, 'checkout.session.expired', created, 'unpaid', f.sessions[0].id);
+  assert.equal((await delivery(superseded)).processedAt, undefined);
 
-  const restarted = await start();
-  t.after(restarted.close);
+  const restarted = start();
   assert.deepEqual(await delivery(older), pendingDelivery);
   await restarted.sweep();
   const recovered = await delivery(older);
   assert.ok(recovered.processedAt);
+  const supersededDelivery = await delivery(superseded);
+  assert.ok(supersededDelivery.processedAt);
   assert.deepEqual(await restarted.call(finance, 'founder'), captured);
 
-  await send(restarted.origin, older, 'checkout.session.completed', created, 'unpaid');
+  await send(restarted.call, older, 'checkout.session.completed', created, 'unpaid');
   assert.deepEqual(await delivery(older), recovered);
   await restarted.sweep();
   assert.deepEqual(await delivery(older), recovered);
   assert.deepEqual(await delivery(newer), newerDelivery);
+  assert.deepEqual(await delivery(superseded), supersededDelivery);
   assert.deepEqual((await restarted.call(customer, 'customer')).body.payment,
-    { status: 'captured', amountMinor: 3525, revision: 1, receipt: 'pi_1' });
-  assert.deepEqual(f.writes.map(entry => entry.operation), ['sessions', 'capture']);
+    { status: 'captured', amountMinor: 3525, revision: 2, supplements, receipt: 'pi_2' });
+  assert.deepEqual(f.writes.map(entry => entry.operation), ['sessions', 'expire', 'sessions', 'capture']);
 });
 
 test('a revised fare cancels the old authorization and only captures the newly accepted amount', async t => {

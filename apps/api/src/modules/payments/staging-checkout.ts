@@ -14,11 +14,14 @@ type StripeRefund = { id: string; amount: number; currency: string; payment_inte
 type InvoiceRequest = {
   legalName: string; registration: string; address: string; country: string; requestedAt: string;
 };
+type FareSupplement = { label: string; amountMinor: number };
 type CheckoutRecord = { id: string; amount: number; startedAt: number; session?: string; revision?: number; refunds?: Refund[];
+  supplements?: FareSupplement[];
   capture?: { receipt: string; observedAt: string };
   release?: { session: string; observedAt: string };
   invoiceRequest?: InvoiceRequest;
-  confirmedBy?: string; confirmedAt?: string; previous?: Array<{ revision: number; amount: number; session?: string }> };
+  confirmedBy?: string; confirmedAt?: string;
+  previous?: Array<{ revision: number; amount: number; session?: string; supplements?: FareSupplement[] }> };
 type Intent = { id: string; status: string; amount: number; amount_received: number; amount_capturable: number; currency: string };
 type Session = { id: string; url: string | null; status: string; amount_total: number; currency: string; payment_intent: Intent | null };
 const terminal = new Set(['completed', 'cancelled', 'failed']);
@@ -51,8 +54,10 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   const booking = (id: string) => repository.snapshot().bookings.find(item => item.id === id);
   const digest = (id: string) => createHash('sha256').update(id).digest('hex');
   const revision = (record: CheckoutRecord) => record.revision ?? 1;
-  const confirmedFare = (record?: CheckoutRecord) => record
-    ? { amountMinor: record.amount, revision: revision(record) } : null;
+  const confirmedFare = (record: CheckoutRecord) => ({
+    amountMinor: record.amount, revision: revision(record),
+    ...(record.supplements?.length ? { supplements: record.supplements } : {}),
+  });
   // Keep existing provider idempotency keys for sessions created before revisions.
   const identity = (record: CheckoutRecord) => revision(record) === 1 ? record.id : record.id + ':' + revision(record);
   const path = (id: string) => join(directory, digest(id) + '.json');
@@ -101,7 +106,7 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   function renewed(record: CheckoutRecord, amount: number) {
     const { session, release: _release, capture: _capture, invoiceRequest: _invoiceRequest, ...rest } = record;
     return { ...rest, amount, startedAt: 0, revision: revision(record) + 1,
-      previous: [...(record.previous ?? []), { revision: revision(record), amount: record.amount, session }] };
+      previous: [...(record.previous ?? []), { revision: revision(record), amount: record.amount, session, supplements: record.supplements }] };
   }
   async function closeForReplacement(record: CheckoutRecord) {
     if (!record.session) return record.startedAt === 0;
@@ -124,7 +129,7 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   }
   function capturedView(record: CheckoutRecord, receipt: string) {
     const refundedMinor = confirmedRefunds(record);
-    return { status: 'captured', amountMinor: record.amount, revision: revision(record), receipt,
+    return { status: 'captured', ...confirmedFare(record), receipt,
       ...(refundedMinor > 0 ? { refundedMinor, netPaidMinor: record.amount - refundedMinor } : {}) };
   }
   function confirmedRefunds(record: CheckoutRecord) {
@@ -137,11 +142,11 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   }
   function observedRelease(record: CheckoutRecord, sessionId: string) {
     save({ ...record, release: { session: sessionId, observedAt: new Date().toISOString() } });
-    return { status: 'released', amountMinor: record.amount, revision: revision(record) };
+    return { status: 'released', ...confirmedFare(record) };
   }
   async function view(record: CheckoutRecord) {
     const amountMinor = record.amount;
-    const version = { amountMinor, revision: revision(record) };
+    const version = confirmedFare(record);
     const ride = booking(record.id);
     if (!ride) throw Error('Checkout booking missing');
     if (!record.session) return { status: terminal.has(ride.status) ? 'released' : 'ready', ...version };
@@ -210,7 +215,8 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
       const recordsById = new Map(records.map(record => [record.id, record]));
       const fares = store.bookings.flatMap(ride => {
         const estimate = estimatedFare(ride);
-        const confirmed = confirmedFare(recordsById.get(ride.id));
+        const record = recordsById.get(ride.id);
+        const confirmed = record ? confirmedFare(record) : null;
         return estimate || confirmed
           ? [{ id: ride.id, reference: ride.referenceCode, estimatedFare: estimate, confirmedFare: confirmed }] : [];
       });
@@ -323,7 +329,7 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
       const ride = booking(req.params.id);
       if (!ride) return void res.sendStatus(404);
       const record = read(ride.id);
-      res.json({ success: true, estimatedFare: estimatedFare(ride), confirmedFare: confirmedFare(record),
+      res.json({ success: true, estimatedFare: estimatedFare(ride), confirmedFare: record ? confirmedFare(record) : null,
         settlement: record?.capture ? { capturedMinor: record.amount, refundedMinor: confirmedRefunds(record) } : null });
     } catch { res.sendStatus(503); }
   });
@@ -334,18 +340,37 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
     if (!ride?.customerIdentityVerified) return void res.sendStatus(404);
     const amount = req.body?.amountMinor === undefined ? Math.round((ride.fareQuote?.fareTotal ?? NaN) * 100) : req.body.amountMinor;
     if (terminal.has(ride.status) || !Number.isSafeInteger(amount) || amount < 50 || amount > 99_999_999) return void res.sendStatus(409);
+    const submitted: unknown = req.body?.supplements;
+    let supplements: FareSupplement[] | undefined;
+    if (submitted !== undefined) {
+      if (!Array.isArray(submitted) || submitted.length > 10) return void res.sendStatus(400);
+      supplements = [];
+      for (const item of submitted) {
+        const label = typeof item?.label === 'string' ? item.label.trim() : '';
+        if (!label || label.length > 80 || !Number.isSafeInteger(item?.amountMinor) || item.amountMinor <= 0 || item.amountMinor > amount) {
+          return void res.sendStatus(400);
+        }
+        supplements.push({ label, amountMinor: item.amountMinor });
+      }
+      if (supplements.reduce((total, item) => total + item.amountMinor, 0) > amount) return void res.sendStatus(400);
+    }
     try {
       const confirmed = await serialized(ride.id, async () => {
         if (terminal.has(booking(ride.id)?.status ?? 'failed')) return;
         const current = read(ride.id);
-        if (current?.amount === amount) return current;
+        const currentSupplements = current?.supplements ?? [];
+        const nextSupplements = supplements ?? currentSupplements;
+        if (nextSupplements.reduce((total, item) => total + item.amountMinor, 0) > amount) return;
+        if (current?.amount === amount && currentSupplements.length === nextSupplements.length
+          && currentSupplements.every((item, index) => item.label === nextSupplements[index].label
+            && item.amountMinor === nextSupplements[index].amountMinor)) return current;
         if (current && !await closeForReplacement(current)) return;
         if (terminal.has(booking(ride.id)?.status ?? 'failed')) return;
         const replacement = current ? renewed(current, amount) : { id: ride.id, amount, startedAt: 0, revision: 1 };
-        return save({ ...replacement, confirmedBy: actor.userId, confirmedAt: new Date().toISOString() });
+        return save({ ...replacement, supplements: nextSupplements, confirmedBy: actor.userId, confirmedAt: new Date().toISOString() });
       });
       if (!confirmed) return void res.sendStatus(409);
-      res.json({ success: true, amountMinor: confirmed.amount, revision: revision(confirmed) });
+      res.json({ success: true, ...confirmedFare(confirmed) });
     } catch { res.status(503).json({ message: 'Fare confirmation unavailable' }); }
   });
   const customer = createAuthenticationMiddleware(verifyCustomer);

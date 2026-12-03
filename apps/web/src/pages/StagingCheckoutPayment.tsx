@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { VerifiedOperationsClient } from '@lvtransport/auth';
 
-type Payment = { status: 'ready' | 'processing' | 'authorized' | 'captured' | 'released' | 'expired';
-  amountMinor: number; revision: number; receipt?: string; refundedMinor?: number; netPaidMinor?: number };
+type Payment = ConfirmedFare & { status: 'ready' | 'processing' | 'authorized' | 'captured' | 'released' | 'expired';
+  receipt?: string; refundedMinor?: number; netPaidMinor?: number };
 const labels = {
   ready: 'Klaar voor betaling', processing: 'Betaling wordt gecontroleerd', authorized: 'Gereserveerd in Stripe-testmodus',
   captured: 'Afgeschreven in Stripe-testmodus', released: 'Vrijgegeven in Stripe-testmodus',
@@ -13,7 +13,7 @@ export type EstimatedFare = {
   total?: number;
   components: Partial<Record<'base' | 'distanceCharge' | 'durationCharge', number>>;
 };
-export type ConfirmedFare = { amountMinor: number; revision: number };
+export type ConfirmedFare = { amountMinor: number; revision: number; supplements?: { label: string; amountMinor: number }[] };
 const fareLabels = {
   nl: { base: 'Basistarief', distanceCharge: 'Afstand', durationCharge: 'Ritduur', total: 'Geschat totaal' },
   en: { base: 'Base fare', distanceCharge: 'Distance charge', durationCharge: 'Duration charge', total: 'Estimated total' },
@@ -138,6 +138,12 @@ export function StagingCheckoutPayment({ id, client, showOnReturn }: { id: strin
       {payment === null && <p>De testprijs wacht op bevestiging door Control Tower.</p>}
       {payment && <><p>Bevestigd testtarief · {money.format(payment.amountMinor / 100)} · Betalingsversie {payment.revision}</p>
         <p>{labels[payment.status]}</p>
+        {!!payment.supplements?.length && <>
+          <p>Inbegrepen toeslagen</p>
+          <ul>{payment.supplements.map((item, index) => <li key={index}>
+            {item.label} · {money.format(item.amountMinor / 100)}
+          </li>)}</ul>
+        </>}
         {(payment.status === 'ready' || payment.status === 'expired') && <button type="button" disabled={busy} onClick={() => void pay()}>
           {payment.status === 'expired' ? 'Opnieuw autoriseren met Stripe (test)' : 'Betalen met Stripe (test)'}
         </button>}
