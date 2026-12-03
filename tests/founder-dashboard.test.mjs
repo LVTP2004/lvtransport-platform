@@ -10,7 +10,7 @@ const module = { exports: {} };
 new Function('require', 'module', 'exports', 'window', result.outputFiles[0].text)(
   require, module, module.exports, { location: { href: 'https://portal.example.invalid/founder/' } },
 );
-const { default: Dashboard, completedInPeriod, currentLocations, FounderBookingFares } = module.exports;
+const { default: Dashboard, completedInPeriod, currentLocations, FounderBookingFares, FounderTripChart } = module.exports;
 
 test('unauthenticated Founder presentation exposes no operator data or implied governance authority', () => {
   const React = require('react');
@@ -25,6 +25,8 @@ test('unauthenticated Founder presentation exposes no operator data or implied g
   assert.doesNotMatch(markup, /href="\/(?:admin)?"/);
   for (const label of ['Executive Overview', 'Attention Queue', 'MONI CORE ASSISTANT', 'Not connected', 'Financial source not connected']) assert.ok(markup.includes(label), label);
   assert.ok(markup.includes('No approval provider connected. No decisions can be approved from this view.'));
+  assert.match(markup, /Sign in to view completed trips/);
+  assert.doesNotMatch(markup, /fd-trip-chart/);
   assert.doesNotMatch(markup, /Leonardo Vannoni|1,248,950|98\.6%|Full Access|Secure · Encrypted · Compliant|\/api\/founder\/assistant/);
   assert.match(markup, /<input[^>]*disabled/);
 });
@@ -37,6 +39,34 @@ test('ride KPI counts actual completed transitions within the selected period, n
     b('completed', 'completed', '2026-11-17T12:00:00Z'), b('completed', 'completed', 'invalid')];
   assert.equal(completedInPeriod(bookings, 7, now), 1);
   assert.equal(completedInPeriod(bookings, 90, now), 2);
+});
+
+test('Founder trip chart renders one dated, readable value per interval, including zero counts', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const clock = Date.parse('2026-11-16T12:00:00Z');
+  const trip = (occurredAt, status = 'completed', to = 'completed') => ({ status, transitions: [{ to, occurredAt }] });
+  const bookings = [
+    trip('2026-11-09T12:00:00Z'),
+    trip('2026-11-14T12:00:00Z'),
+    trip('2026-11-16T00:00:00Z'), trip('2026-11-16T12:00:00Z'),
+    trip('2026-11-09T11:59:59Z'), trip('2026-11-16T12:00:01Z'), trip('invalid'),
+    trip('2026-11-16T11:00:00Z', 'cancelled'),
+    trip('2026-11-16T11:00:00Z', 'completed', 'accepted'),
+  ];
+  const markup = renderToStaticMarkup(React.createElement(FounderTripChart, { bookings, days: 7, clock }));
+  assert.match(markup, /^<ol\b[^>]*role="list"[^>]*aria-label="Completed trips by time interval"/);
+  const rows = [...markup.matchAll(/<li\b[^>]*>(.*?)<\/li>/g)];
+  assert.equal(rows.length, 7);
+  for (const [index, count] of [1, 0, 0, 0, 1, 0, 2].entries()) {
+    const body = rows[index][1];
+    assert.ok(body.includes(`<span aria-hidden="true">${count}</span>`));
+    assert.ok(body.includes(`<div aria-hidden="true" style="height:${count * 50}%"></div>`));
+    const accessibleValue = body.match(/<span class="sr-only">(.*?)<\/span>/)?.[1];
+    const end = `2026-11-${10 + index}T12:00:00.000Z`;
+    assert.ok(accessibleValue?.includes(`${count} ${count === 1 ? 'trip' : 'trips'} in the interval ending <time dateTime="${end}">`));
+    assert.match(accessibleValue, /November 2026.*<\/time>$/);
+  }
 });
 
 test('location observations disappear when stale, terminal, invalid or future-dated', () => {

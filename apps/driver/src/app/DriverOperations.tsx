@@ -11,6 +11,17 @@ type Application = { version: number; status: 'pending' | 'approved' | 'correcti
 const applicationStatus = { pending: 'In beoordeling', approved: 'Goedgekeurd', corrections: 'Aanpassing gevraagd',
   rejected: 'Afgewezen', suspended: 'Geschorst' };
 type Vehicle = { id: string; registration: string; name: string };
+const bookingStatusLabels = new Map([
+  ['pending', 'Aanvraag ontvangen'],
+  ['assigned', 'Toegewezen'],
+  ['accepted', 'Geaccepteerd'],
+  ['en_route', 'Onderweg naar ophaalpunt'],
+  ['arrived', 'Aangekomen bij het ophaalpunt'],
+  ['in_progress', 'Rit bezig'],
+  ['completed', 'Afgerond'],
+  ['cancelled', 'Geannuleerd'],
+  ['failed', 'Niet uitgevoerd'],
+]);
 const next: Record<string, { status: string; label: string }> = {
   assigned: { status: 'accepted', label: 'Accepteer rit' }, accepted: { status: 'en_route', label: 'Onderweg naar ophalen' },
   en_route: { status: 'arrived', label: 'Aangekomen' }, arrived: { status: 'in_progress', label: 'Start rit' },
@@ -108,7 +119,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     };
   }, [client, gps, activeBooking?.id, gpsService]);
 
-  return <div className="lv-driver-cockpit space-y-6">
+  return <div className="lv-driver-cockpit space-y-6" lang="nl">
     <header><h2 className="text-xl">Mijn ritten</h2><p>Laatst geladen: {loadedAt || 'Nog niet geladen'}</p>
       <button disabled={busy} onClick={() => void run(refresh)}>Vernieuwen</button></header>
     {error && <p role="alert">{error}</p>}
@@ -152,7 +163,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     {[...bookings].sort((a, b) => Number(b.id === activeBooking?.id) - Number(a.id === activeBooking?.id)).map(booking =>
       <article key={booking.id} className="lv-operations-panel space-y-3">
       {booking.id === activeBooking?.id && <h2>Huidige rit</h2>}
-      <h3>{booking.referenceCode} · {booking.status}</h3>
+      <h3>{booking.referenceCode} · {bookingStatusLabels.get(booking.status) ?? 'Onbekende ritstatus'}</h3>
       <p>{new Date(booking.scheduleAt).toLocaleString()}</p>
       <p>{booking.pickup} → {booking.destination}</p>
       {booking.id === activeBooking?.id && <a className="btn-primary inline-flex" target="_blank" rel="noreferrer"

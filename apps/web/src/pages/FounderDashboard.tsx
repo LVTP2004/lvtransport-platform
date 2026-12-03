@@ -21,6 +21,7 @@ const navigation = [
 ] as const;
 const closed = new Set(['completed', 'cancelled', 'failed']);
 const formatTime = (value: string | number) => new Date(value).toLocaleString('nl-BE', { dateStyle: 'short', timeStyle: 'short' });
+const tripIntervalTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeStyle: 'short' });
 
 export function completedInPeriod(bookings: Booking[], days: number, now: number) {
   return bookings.filter(booking => booking.status === 'completed' && booking.transitions.some(event => {
@@ -42,6 +43,34 @@ function Unavailable({ text = 'No verified data source connected.' }: { text?: s
 }
 function Panel({ title, eyebrow, children, className = '' }: { title: string; eyebrow?: string; children: React.ReactNode; className?: string }) {
   return <section className={`fd-panel ${className}`}><header className="fd-panel-heading"><h2>{title}</h2>{eyebrow && <span>{eyebrow}</span>}</header>{children}</section>;
+}
+
+export function FounderTripChart({ bookings, days, clock }: { bookings: Booking[]; days: number; clock: number }) {
+  const bucketCount = Math.min(days, 14);
+  const bucketWidth = days * 86400000 / bucketCount;
+  const tripCounts = Array<number>(bucketCount).fill(0);
+  for (const booking of bookings) {
+    if (booking.status !== 'completed') continue;
+    const completed = booking.transitions.find(event => event.to === 'completed');
+    const age = clock - Date.parse(completed?.occurredAt ?? '');
+    if (age >= 0 && age <= days * 86400000) {
+      tripCounts[Math.max(0, bucketCount - 1 - Math.floor(age / bucketWidth))]++;
+    }
+  }
+  const tripPeak = Math.max(1, ...tripCounts);
+
+  return <ol className="fd-trip-chart" role="list" aria-label="Completed trips by time interval">
+    {tripCounts.map((count, index) => {
+      const end = new Date(clock - (bucketCount - 1 - index) * bucketWidth);
+      return <li key={index} className="fd-trip-bar">
+        <span aria-hidden="true">{count}</span>
+        <div aria-hidden="true" style={{ height: `${count / tripPeak * 100}%` }} />
+        <span className="sr-only">
+          {count} {count === 1 ? 'trip' : 'trips'} in the interval ending <time dateTime={end.toISOString()}>{tripIntervalTime.format(end)}</time>
+        </span>
+      </li>;
+    })}
+  </ol>;
 }
 
 type FinanceTotals = { capturedMinor: number; refundedMinor: number; netMinor: number };
@@ -176,18 +205,6 @@ export default function FounderDashboard() {
   const transitions = snapshot?.bookings.flatMap(booking => booking.transitions.map(event => ({ ...event, booking: booking.referenceCode })))
     .filter(event => Number.isFinite(Date.parse(event.occurredAt))).sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt)) ?? [];
   const attention = snapshot?.bookings.filter(booking => booking.status === 'pending' || booking.status === 'failed') ?? [];
-  const bucketCount = Math.min(days, 14);
-  const bucketWidth = days * 86400000 / bucketCount;
-  const tripCounts = Array<number>(bucketCount).fill(0);
-  for (const booking of snapshot?.bookings ?? []) {
-    if (booking.status !== 'completed') continue;
-    const completed = booking.transitions.find(event => event.to === 'completed');
-    const age = clock - Date.parse(completed?.occurredAt ?? '');
-    if (age >= 0 && age <= days * 86400000) {
-      tripCounts[Math.max(0, bucketCount - 1 - Math.floor(age / bucketWidth))]++;
-    }
-  }
-  const tripPeak = Math.max(1, ...tripCounts);
   const points = fresh ? locations.flatMap(booking => booking.location ? [{
     referenceCode: booking.referenceCode, lat: booking.location.lat, lng: booking.location.lng,
   }] : []) : [];
@@ -256,12 +273,8 @@ export default function FounderDashboard() {
             <FounderOperationsMap points={points} caption={!identity ? 'Sign in to see shared positions.'
               : !fresh ? 'Waiting for current operational data.' : points.length ? `${points.length} fresh shared positions` : 'No fresh shared positions.'} />
           </Panel><Panel title="Trip Performance" eyebrow={`Completed trips · Last ${days} days`}>
-            {snapshot ? <div className="fd-trip-chart" aria-label="Completed trips by time interval">
-              {tripCounts.map((count, index) => <div key={index} className="fd-trip-bar">
-                <span>{count}</span><div style={{ height: `${count / tripPeak * 100}%` }}
-                  aria-label={`${count} trips ending ${formatTime(clock - (bucketCount - 1 - index) * bucketWidth)}`} />
-              </div>)}
-            </div> : <Unavailable text="Sign in to view completed trips." />}
+            {snapshot ? <FounderTripChart bookings={snapshot.bookings} days={days} clock={clock} />
+              : <Unavailable text="Sign in to view completed trips." />}
             <p className="fd-note">Revenue data source unavailable.</p>
           </Panel><Panel title="Incident Analysis" eyebrow="Incident data"><Unavailable text="Incident data source unavailable." /></Panel></div>
           <div className="fd-column">{moniPanel}<Panel title="Pending Decisions" eyebrow="Separate governance authority"><Unavailable text="No approval provider connected. No decisions can be approved from this view." /></Panel><Panel title="Strategic Initiatives" eyebrow="Source not connected"><Unavailable text="No verified roadmap or progress records connected." /></Panel></div></div>{systemHealth}</>

@@ -154,7 +154,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     });
   }
 
-  return <div className="lv-operations">
+  return <div className="lv-operations" lang="en">
     <nav className="lv-operations-nav" aria-label="Dispatch">
       <img src="/brand/lv-logo-header.svg" alt="LV Transport" />
       <button aria-current={section === 'reservations' ? 'page' : undefined} onClick={() => setSection('reservations')}>Reservations</button>
