@@ -88,3 +88,48 @@ test('Control Tower scopes English content and controls within a Dutch host', ()
   assert.match(markup, /<h2\b[^>]*>Bookings and dispatch<\/h2>/);
   assert.match(markup, /<button\b[^>]*>Refresh<\/button>/);
 });
+
+const arrived = {
+  id: 'ride', referenceCode: '12345', status: 'arrived', version: 5,
+  pickup: 'Test pickup', destination: 'Test destination', scheduleAt: '2026-11-16T12:00:00Z',
+  assignment: { driverId: 'driver-one', vehicleId: 'vehicle-one' }, transitions: [],
+};
+const absenceReport = {
+  reason: 'Synthetic absence', reportedBy: 'driver-one', reportedAt: '2026-11-16T12:00:00Z',
+};
+
+function renderWithState(component, initialState) {
+  // The static renderer skips refresh effects. Seed the data returned by the API.
+  let stateIndex = 0;
+  const operations = loadOperations({
+    ...React,
+    useState(initial) { return React.useState(initialState[stateIndex++] ?? initial); },
+  });
+  return renderToStaticMarkup(createElement(operations[component], { client }));
+}
+
+test('Drive shows the absence report only with the server capability and waits for review', () => {
+  assert.doesNotMatch(renderWithState('DriverOperations', [[arrived], false]), /Meld afwezige passagier/);
+  assert.match(renderWithState('DriverOperations', [[arrived], true]), /Meld afwezige passagier/);
+  const underReview = { ...arrived, passengerAbsence: absenceReport };
+  const pending = renderWithState('DriverOperations', [[underReview], true]);
+  assert.match(pending, /Wacht op Control Tower/);
+  assert.doesNotMatch(pending, /Start rit|Meld afwezige passagier/);
+  const dismissed = { ...arrived, passengerAbsence: { ...absenceReport, resolution: { decision: 'dismissed' } } };
+  assert.match(renderWithState('DriverOperations', [[dismissed], true]), /Start rit/);
+});
+
+test('Tower offers reassignment before acceptance and gates absence review on the server capability', () => {
+  const offered = { ...arrived, id: 'offered', status: 'assigned' };
+  const accepted = { ...arrived, id: 'accepted', status: 'accepted' };
+  const availableDrivers = [{ id: 'driver-two', name: 'Test driver', status: 'available', vehicleId: 'vehicle-two' }];
+  const render = (booking, enabled) =>
+    renderWithState('BookingOperations', ['reservations', [booking], enabled, [], availableDrivers]);
+  assert.match(render(offered, false), />Reassign driver<\/button>/);
+  assert.doesNotMatch(render(accepted, false), />Reassign driver<\/button>/);
+  const underReview = { ...arrived, passengerAbsence: absenceReport };
+  assert.match(render(underReview, true), /Confirm absence and cancel/);
+  assert.match(render(underReview, true), /Dismiss report/);
+  assert.doesNotMatch(render(underReview, true), />Cancel booking<\/button>/);
+  assert.doesNotMatch(render(underReview, false), /Confirm absence and cancel|Dismiss report/);
+});

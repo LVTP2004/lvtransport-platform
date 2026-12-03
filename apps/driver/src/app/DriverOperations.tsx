@@ -27,12 +27,11 @@ const next: Record<string, { status: string; label: string }> = {
   en_route: { status: 'arrived', label: 'Aangekomen' }, arrived: { status: 'in_progress', label: 'Start rit' },
   in_progress: { status: 'completed', label: 'Rit afronden' },
 };
-const testEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
-const absenceEnabled = testEnv?.MODE === 'staging' && testEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
 const terminal = new Set(['completed', 'cancelled', 'failed']);
 
 export function DriverOperations({ client }: { client: VerifiedOperationsClient }) {
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [passengerAbsenceEnabled, setPassengerAbsenceEnabled] = useState(false);
   const [application, setApplication] = useState<Application | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [vehicleId, setVehicleId] = useState('');
@@ -47,13 +46,14 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
   const refresh = useCallback(async () => {
     const attempt = ++sequence.current;
     const [b, v, d, a] = await Promise.all([
-      client.request<{ bookings: Booking[] }>('/operations/bookings'),
+      client.request<{ bookings: Booking[]; passengerAbsenceEnabled?: boolean }>('/operations/bookings'),
       client.request<{ vehicles: Vehicle[] }>('/operations/vehicles'),
       client.request<{ driver: Driver | null }>('/operations/drivers/me'),
       client.request<{ application: Application | null }>('/operations/driver-applications/me'),
     ]);
     if (!alive.current || attempt !== sequence.current) return;
     setApplication(a.application);
+    setPassengerAbsenceEnabled(b.passengerAbsenceEnabled === true);
     setBookings(b.bookings); setVehicles(v.vehicles);
     setAvailable(Boolean(d.driver && (d.driver.status === 'available' || d.driver.status === 'busy') && d.driver.availability === 'available'));
     setConfirmedVehicle(d.driver?.vehicleId ?? '');
@@ -175,7 +175,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
       {booking.notes && <p>{booking.notes}</p>}
       <p>Voertuig: {vehicles.find(vehicle => vehicle.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment?.vehicleId}</p>
       {booking.status === 'assigned' && <p>Er is een rit aan u toegewezen. Accepteer de rit om verder te gaan.</p>}
-      {absenceEnabled && booking.status === 'arrived' && !booking.passengerAbsence && <form onSubmit={event => {
+      {passengerAbsenceEnabled && booking.status === 'arrived' && !booking.passengerAbsence && <form onSubmit={event => {
         event.preventDefault();
         const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
         if (!reason) return;
@@ -186,11 +186,11 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
         <label>Reden afwezigheid <input name="reason" required maxLength={500} /></label>
         <button disabled={busy} type="submit">Meld afwezige passagier</button>
       </form>}
-      {absenceEnabled && booking.passengerAbsence && <p role="status">
+      {booking.passengerAbsence && <p role="status">
         {booking.passengerAbsence.resolution?.decision === 'confirmed' ? 'Afwezigheid bevestigd'
           : booking.passengerAbsence.resolution ? 'Afwezigheidsmelding afgewezen' : 'Afwezigheid gemeld. Wacht op Control Tower.'}
       </p>}
-      {next[booking.status] && (!absenceEnabled || !booking.passengerAbsence || booking.passengerAbsence.resolution) && <button type="button" className="btn-primary" disabled={busy} onClick={() => void run(() => transition(booking, next[booking.status].status))}>{next[booking.status].label}</button>}
+      {next[booking.status] && (!booking.passengerAbsence || booking.passengerAbsence.resolution) && <button type="button" className="btn-primary" disabled={busy} onClick={() => void run(() => transition(booking, next[booking.status].status))}>{next[booking.status].label}</button>}
       {booking.status === 'assigned' && <button disabled={busy} onClick={() => {
         if (window.confirm('Deze toewijzing weigeren? De reservering wordt geannuleerd volgens de huidige ritstatusregels.')) {
           void run(() => transition(booking, 'cancelled', 'reject'));

@@ -21,7 +21,10 @@ export function createBookingOperationsRoutes(verify: IdentityVerifier, operatio
         code: known ? error.code : 'OPERATIONS_UNAVAILABLE' });
     }
   };
-  router.get('/bookings', handle(req => ({ bookings: operations.listBookings(actor(req)) })));
+  router.get('/bookings', handle(req => ({
+    bookings: operations.listBookings(actor(req)),
+    ...(passengerAbsenceEnabled ? { passengerAbsenceEnabled: true } : {}),
+  })));
   router.get('/vehicles', handle(req => ({ vehicles: operations.listVehicles(actor(req)) })));
   router.post('/vehicles', handle(req => ({ vehicle: operations.createVehicle(actor(req), req.body) })));
   router.get('/drivers', handle(req => ({ drivers: operations.listDrivers(actor(req)) })));

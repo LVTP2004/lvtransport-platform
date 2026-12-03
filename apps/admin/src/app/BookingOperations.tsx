@@ -15,6 +15,7 @@ type Application = { driverId: string; vehicleId: string; version: number;
   driverValidUntil: string; vehicleValidUntil: string;
   history: { status: string; actorId: string; at: string; reason?: string }[] };
 type Vehicle = { id: string; registration: string; name: string; fleetType: string };
+const needsAbsenceReview = (booking: Booking) => Boolean(booking.passengerAbsence && !booking.passengerAbsence.resolution);
 const terminal = new Set(['completed', 'cancelled', 'failed']);
 const checkoutEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
 const checkoutEnabled = checkoutEnv?.MODE === 'staging' && checkoutEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
@@ -57,6 +58,7 @@ function BookingFareDetails({ client, path, updated }: { client: VerifiedOperati
 export function BookingOperations({ client }: { client: VerifiedOperationsClient }) {
   const [section, setSection] = useState<'reservations' | 'vehicles' | 'drivers'>('reservations');
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [passengerAbsenceEnabled, setPassengerAbsenceEnabled] = useState(false);
   const [applications, setApplications] = useState<Application[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -73,13 +75,14 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
   const refresh = useCallback(async () => {
     const attempt = ++sequence.current;
     const [b, d, v, a] = await Promise.all([
-      client.request<{ bookings: Booking[] }>('/operations/bookings'),
+      client.request<{ bookings: Booking[]; passengerAbsenceEnabled?: boolean }>('/operations/bookings'),
       client.request<{ drivers: Driver[] }>('/operations/drivers'),
       client.request<{ vehicles: Vehicle[] }>('/operations/vehicles'),
       client.request<{ applications: Application[] }>('/operations/driver-applications'),
     ]);
     if (!mounted.current || attempt !== sequence.current) return;
     setApplications(a.applications);
+    setPassengerAbsenceEnabled(b.passengerAbsenceEnabled === true);
     setBookings(b.bookings); setDrivers(d.drivers); setVehicles(v.vehicles);
     setUpdated(new Date()); setError('');
   }, [client]);
@@ -131,13 +134,14 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       || !Number.isFinite(point.lng) || Math.abs(point.lng) > 180) return [];
     return [{ referenceCode: booking.referenceCode, lat: point.lat, lng: point.lng }];
   });
-  const queue = [...bookings].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+  const queue = [...bookings].sort((a, b) => Number(needsAbsenceReview(b)) - Number(needsAbsenceReview(a))
+    || Number(b.status === 'pending') - Number(a.status === 'pending'));
 
   function assign(booking: Booking) {
     const driver = availableDrivers.find(item => item.id === selection[booking.id]);
     if (!driver) return;
     void run(async () => {
-      setAssignmentFeedback({ id: booking.id, text: 'Assigning driver…' });
+      setAssignmentFeedback({ id: booking.id, text: booking.assignment ? 'Reassigning driver…' : 'Assigning driver…' });
       try {
         const { booking: assigned } = await client.request<{ booking: Booking }>(`/operations/bookings/${booking.id}/assignment`, {
           body: { driverId: driver.id, expectedVersion: booking.version },
@@ -246,11 +250,11 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
           <button type="submit" disabled={busy}>Confirm Stripe test fare</button>
         </form>}
         {checkoutEnabled && booking.status === 'completed' && <StagingCheckoutRefunds id={booking.id} client={client} />}
-        {checkoutEnabled && booking.passengerAbsence && <div>
+        {booking.passengerAbsence && <div>
           <p>Passenger absence reported by {booking.passengerAbsence.reportedBy} · {booking.passengerAbsence.reason}</p>
           {booking.passengerAbsence.resolution ? <p>
             {booking.passengerAbsence.resolution.decision} · {booking.passengerAbsence.resolution.by} · {booking.passengerAbsence.resolution.reason}
-          </p> : <form onSubmit={event => {
+          </p> : passengerAbsenceEnabled && booking.status === 'arrived' && <form onSubmit={event => {
             event.preventDefault();
             const form = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
             const decision = form.get('decision');
@@ -274,18 +278,19 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
           {' '}{booking.location.lat.toFixed(5)}, {booking.location.lng.toFixed(5)}
         </p>}
         {booking.assignment && <p>Driver: {drivers.find(d => d.id === booking.assignment?.driverId)?.name ?? booking.assignment.driverId} · Vehicle: {vehicles.find(v => v.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment.vehicleId}</p>}
-        {booking.status === 'pending' && !booking.assignment && (
+        {((booking.status === 'pending' && !booking.assignment) || (booking.status === 'assigned' && booking.assignment)) && (
           availableDrivers.length ? <div className="lv-assignment-controls">
             <select aria-label={`Driver for ${booking.referenceCode}`} className="bg-zinc-800 p-2" value={selection[booking.id] ?? ''} onChange={e => setSelection({ ...selection, [booking.id]: e.target.value })}>
               <option value="">Select available driver</option>
               {availableDrivers.map(driver => <option key={driver.id} value={driver.id}>{driver.name} · {vehicles.find(v => v.id === driver.vehicleId)?.registration}</option>)}
             </select>
-            <button type="button" disabled={busy || !availableDrivers.some(driver => driver.id === selection[booking.id])} onClick={() => assign(booking)}>Assign driver</button>
+            <button type="button" disabled={busy || !availableDrivers.some(driver => driver.id === selection[booking.id])}
+              onClick={() => assign(booking)}>{booking.assignment ? 'Reassign driver' : 'Assign driver'}</button>
           </div> : <p>No drivers are currently available for assignment.</p>
         )}
         {booking.status === 'assigned' && <p>Waiting for the driver to accept.</p>}
         {assignmentFeedback?.id === booking.id && <p role="status">{assignmentFeedback.text}</p>}
-        {!terminal.has(booking.status) && (!checkoutEnabled || !booking.passengerAbsence || booking.passengerAbsence.resolution) && <button disabled={busy} onClick={() => {
+        {!terminal.has(booking.status) && !needsAbsenceReview(booking) && <button disabled={busy} onClick={() => {
           if (window.confirm(`Cancel ${booking.referenceCode}?`)) void run(() => client.request(`/operations/bookings/${booking.id}/status`, {
             body: { status: 'cancelled', expectedVersion: booking.version }, key: `cancel:${booking.id}:${booking.version}`,
           }));
