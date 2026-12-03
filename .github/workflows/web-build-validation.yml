@@ -39,6 +39,7 @@ jobs:
       - name: Run Node tests
         run: >-
           node --import tsx --test tests/*.test.mjs
+          apps/api/src/modules/payments/staging-checkout.test.ts
           apps/api/src/modules/payments/staging-payments.test.ts
           apps/api/src/auth/services/firebase-staging.test.ts
 
