@@ -1,19 +1,23 @@
 import express from 'express';
 import cors from 'cors';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { createFirebaseEmailCodeService } from './auth/services/email-code.service.js';
 import { createFirebaseIdentityVerifier } from './auth/services/firebase-identity-verifier.js';
 import { FileBookingRepository } from './modules/bookings/repository.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
 import { createBookingOperations } from './modules/bookings/operations.js';
 import { createStagingCheckout, isStagingCheckoutOrigin, STAGING_APP_RETURN_URL } from './modules/payments/staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './modules/payments/staging-checkout-webhooks.js';
+import { configuredEmailCodeSender } from './notifications/email-code-smtp.js';
 import { createAuthSessionRoutes } from './routes/v1/auth-session.routes.js';
 import { createBookingOperationsRoutes } from './routes/v1/booking-operations.routes.js';
 import { createCustomerAccountRoutes } from './routes/v1/customer-account.routes.js';
 import { createCustomerBookingRoutes } from './routes/v1/customer-booking.routes.js';
+import { logger } from './utils/logger.js';
 
 const { LVTP_FIREBASE_MODE, LVTP_STAGING_FIREBASE_PROJECT_ID: projectId, GOOGLE_APPLICATION_CREDENTIALS: credentials,
   STRIPE_TEST_SECRET_KEY: key, STRIPE_STAGING_CHECKOUT_ORIGIN: origin, PORT } = process.env;
@@ -61,7 +65,14 @@ const refundApprovers = new Set(existsSync(approversFile)
 server.use(express.json({ limit: '32kb', inflate: false }));
 if (key) server.use('/api/v1', createStagingCheckout(repository, resolve(dataRoot, 'checkout'), key, origin, verify, customer, fetch, webhooks, refundApprovers));
 server.use('/api/v1', createCustomerBookingRoutes(flow));
-server.use('/api/v1/auth', createAuthSessionRoutes(verify, customer));
+let emailCodes: ReturnType<typeof createFirebaseEmailCodeService> | undefined;
+try {
+  const send = configuredEmailCodeSender();
+  if (send) emailCodes = createFirebaseEmailCodeService(auth, { signingKey: randomBytes(32), send });
+} catch {
+  logger.warn('auth.email_code.configuration_invalid');
+}
+server.use('/api/v1/auth', createAuthSessionRoutes(verify, customer, emailCodes));
 server.use('/api/v1/customer', createCustomerAccountRoutes(customer, flow, operations, applicant));
 server.use('/api/v1/operations', createBookingOperationsRoutes(verify, operations, true, true));
 server.get('/health', (_req, res) => res.json({ staging: true, payments: key ? 'stripe-test' : 'disabled' }));
