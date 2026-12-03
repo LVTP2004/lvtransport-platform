@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Router } from 'express';
 import { createAuthenticationMiddleware, type IdentityVerifier } from '../../auth/middleware/authenticate.js';
 import type { RequestAuthContext } from '../../auth/models/request-auth-context.js';
+import type { BookingRecord } from '../bookings/dto.js';
 import type { FileBookingRepository } from '../bookings/repository.js';
 import type { createStagingCheckoutWebhooks } from './staging-checkout-webhooks.js';
 
@@ -21,6 +22,16 @@ type CheckoutRecord = { id: string; amount: number; startedAt: number; session?:
 type Intent = { id: string; status: string; amount: number; amount_received: number; amount_capturable: number; currency: string };
 type Session = { id: string; url: string | null; status: string; amount_total: number; currency: string; payment_intent: Intent | null };
 const terminal = new Set(['completed', 'cancelled', 'failed']);
+
+function estimatedFare(ride: BookingRecord) {
+  const quote = ride.fareQuote;
+  const total = Number.isFinite(quote?.fareTotal) ? quote.fareTotal : undefined;
+  const components = Object.fromEntries((['base', 'distanceCharge', 'durationCharge'] as const).flatMap(key => {
+    const amount = quote?.breakdown?.[key];
+    return typeof amount === 'number' && Number.isFinite(amount) ? [[key, amount] as const] : [];
+  }));
+  return total !== undefined || Object.keys(components).length ? { total, components } : null;
+}
 
 export const STAGING_APP_RETURN_URL = 'https://lvtransport.be/aceptacion-lv';
 
@@ -40,6 +51,8 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   const booking = (id: string) => repository.snapshot().bookings.find(item => item.id === id);
   const digest = (id: string) => createHash('sha256').update(id).digest('hex');
   const revision = (record: CheckoutRecord) => record.revision ?? 1;
+  const confirmedFare = (record?: CheckoutRecord) => record
+    ? { amountMinor: record.amount, revision: revision(record) } : null;
   // Keep existing provider idempotency keys for sessions created before revisions.
   const identity = (record: CheckoutRecord) => revision(record) === 1 ? record.id : record.id + ':' + revision(record);
   const path = (id: string) => join(directory, digest(id) + '.json');
@@ -186,17 +199,26 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
   }
 
   const operationsAuth = createAuthenticationMiddleware(verify);
+  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   router.get('/operations/staging-checkout/finance', operationsAuth, (req, res) => {
     const actor = (req as RequestAuthContext).auth;
     if (actor?.role !== 'founder' || !actor.permissions.includes('founder:read')) return void res.sendStatus(403);
     try {
       const store = repository.snapshot();
       const bookings = new Map(store.bookings.map(item => [item.id, item]));
+      const records = checkoutRecords();
+      const recordsById = new Map(records.map(record => [record.id, record]));
+      const fares = store.bookings.flatMap(ride => {
+        const estimate = estimatedFare(ride);
+        const confirmed = confirmedFare(recordsById.get(ride.id));
+        return estimate || confirmed
+          ? [{ id: ride.id, reference: ride.referenceCode, estimatedFare: estimate, confirmedFare: confirmed }] : [];
+      });
       const external = new Map<string, {
         driverId: string; driverName: string | null; rides: { reference: string; capturedMinor: number; refundedMinor: number;
           netMinor: number; unresolvedRefundMinor: number }[];
       }>();
-      const payments = checkoutRecords().flatMap(record => {
+      const payments = records.flatMap(record => {
         const ride = bookings.get(record.id);
         if (!ride || !record.capture) return [];
         const refundedMinor = confirmedRefunds(record);
@@ -233,7 +255,7 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
         netMinor: basis.rides.reduce((sum, ride) => sum + ride.netMinor, 0),
         unresolvedRefundMinor: basis.rides.reduce((sum, ride) => sum + ride.unresolvedRefundMinor, 0),
       }));
-      res.json({ success: true, currency: 'EUR', totals, payments, externalSettlementBasis });
+      res.json({ success: true, currency: 'EUR', fares, totals, payments, externalSettlementBasis });
     } catch { res.sendStatus(503); }
   });
   const refundsPath = '/operations/staging-checkout/:id/refunds';
@@ -293,13 +315,24 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
       res.json({ success: true, refund });
     } catch { res.sendStatus(503); }
   });
-  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  router.post('/operations/staging-checkout/:id/confirm', createAuthenticationMiddleware(verify), async (req, res) => {
+  const confirmPath = '/operations/staging-checkout/:id/confirm';
+  router.get(confirmPath, operationsAuth, (req, res) => {
+    const actor = (req as RequestAuthContext).auth;
+    if (actor?.role !== 'admin') return void res.sendStatus(403);
+    try {
+      const ride = booking(req.params.id);
+      if (!ride) return void res.sendStatus(404);
+      const record = read(ride.id);
+      res.json({ success: true, estimatedFare: estimatedFare(ride), confirmedFare: confirmedFare(record),
+        settlement: record?.capture ? { capturedMinor: record.amount, refundedMinor: confirmedRefunds(record) } : null });
+    } catch { res.sendStatus(503); }
+  });
+  router.post(confirmPath, operationsAuth, async (req, res) => {
     const actor = (req as RequestAuthContext).auth;
     if (actor?.role !== 'admin') return void res.sendStatus(403);
     const ride = booking(req.params.id);
     if (!ride?.customerIdentityVerified) return void res.sendStatus(404);
-    const amount = req.body?.amountMinor === undefined ? Math.round(ride.fareQuote.fareTotal * 100) : req.body.amountMinor;
+    const amount = req.body?.amountMinor === undefined ? Math.round((ride.fareQuote?.fareTotal ?? NaN) * 100) : req.body.amountMinor;
     if (terminal.has(ride.status) || !Number.isSafeInteger(amount) || amount < 50 || amount > 99_999_999) return void res.sendStatus(409);
     try {
       const confirmed = await serialized(ride.id, async () => {
@@ -365,6 +398,10 @@ export function createStagingCheckout(repository: FileBookingRepository, directo
     const auth = (req as RequestAuthContext).auth;
     const ride = booking(req.params.id);
     if (auth?.role !== 'customer' || !ride?.customerIdentityVerified || ride.customerId !== auth.userId) return void res.sendStatus(404);
+    if (req.query.view === 'fare') {
+      res.json({ success: true, estimatedFare: estimatedFare(ride) });
+      return;
+    }
     try {
       const payment = await serialized(ride.id, async () => {
         const record = read(ride.id);

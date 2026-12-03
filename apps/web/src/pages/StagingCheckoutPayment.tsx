@@ -9,6 +9,28 @@ const labels = {
   expired: 'Autorisatie verlopen. Bevestig het bedrag opnieuw.',
 };
 const money = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' });
+export type EstimatedFare = {
+  total?: number;
+  components: Partial<Record<'base' | 'distanceCharge' | 'durationCharge', number>>;
+};
+export type ConfirmedFare = { amountMinor: number; revision: number };
+const fareLabels = {
+  nl: { base: 'Basistarief', distanceCharge: 'Afstand', durationCharge: 'Ritduur', total: 'Geschat totaal' },
+  en: { base: 'Base fare', distanceCharge: 'Distance charge', durationCharge: 'Duration charge', total: 'Estimated total' },
+} as const;
+const englishMoney = new Intl.NumberFormat('en-BE', { style: 'currency', currency: 'EUR' });
+
+export function EstimatedFareBreakdown({ fare, language }: { fare: EstimatedFare; language: 'nl' | 'en' }) {
+  const format = language === 'nl' ? money : englishMoney;
+  const labels = fareLabels[language];
+  return <><p>{language === 'nl' ? 'Geschat tarief' : 'Estimated fare'}</p><dl>
+    {(['base', 'distanceCharge', 'durationCharge'] as const).map(key => {
+      const amount = fare.components[key];
+      return amount === undefined ? null : <div key={key}><dt>{labels[key]}</dt><dd>{format.format(amount)}</dd></div>;
+    })}
+    {fare.total !== undefined && <div><dt>{labels.total}</dt><dd>{format.format(fare.total)}</dd></div>}
+  </dl></>;
+}
 
 function InvoiceRequestForm({ client, endpoint }: { client: VerifiedOperationsClient; endpoint: string }) {
   const [requestedAt, setRequestedAt] = useState<string | null>();
@@ -56,10 +78,22 @@ function InvoiceRequestForm({ client, endpoint }: { client: VerifiedOperationsCl
 export function StagingCheckoutPayment({ id, client, showOnReturn }: { id: string; client: VerifiedOperationsClient; showOnReturn: boolean }) {
   const [open, setOpen] = useState(showOnReturn);
   const [payment, setPayment] = useState<Payment | null>();
+  const [estimate, setEstimate] = useState<EstimatedFare | null>();
+  const [estimateError, setEstimateError] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const path = '/customer/staging-checkout/' + encodeURIComponent(id);
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    void client.request<{ estimatedFare: EstimatedFare | null }>(path + '?view=fare').then(result => {
+      if (current) { setEstimate(result.estimatedFare); setEstimateError(false); }
+    }).catch(() => {
+      if (current) { setEstimate(undefined); setEstimateError(true); }
+    });
+    return () => { current = false; };
+  }, [client, open, path]);
   useEffect(() => {
     if (!open) return;
     let current = true;
@@ -97,14 +131,18 @@ export function StagingCheckoutPayment({ id, client, showOnReturn }: { id: strin
       {open ? 'Testbetaling verbergen' : 'Bekijk testbetaling'}
     </button>
     {open && <>
+      {estimate && <EstimatedFareBreakdown fare={estimate} language="nl" />}
+      {estimateError && <p role="status">Het geschatte tarief kon niet worden geladen.</p>}
       {error && <p role="alert">{error}</p>}
       {payment === undefined && !error && <p role="status">Testbetaling wordt geladen…</p>}
       {payment === null && <p>De testprijs wacht op bevestiging door Control Tower.</p>}
-      {payment && <><p>Testbetaling · {money.format(payment.amountMinor / 100)}</p><p>{labels[payment.status]}</p>
+      {payment && <><p>Bevestigd testtarief · {money.format(payment.amountMinor / 100)} · Betalingsversie {payment.revision}</p>
+        <p>{labels[payment.status]}</p>
         {(payment.status === 'ready' || payment.status === 'expired') && <button type="button" disabled={busy} onClick={() => void pay()}>
           {payment.status === 'expired' ? 'Opnieuw autoriseren met Stripe (test)' : 'Betalen met Stripe (test)'}
         </button>}
         {payment.status === 'captured' && payment.receipt && <>
+          <p>Afgeschreven bedrag · {money.format(payment.amountMinor / 100)}</p>
           <p>Testbetalingsbewijs · {payment.receipt}</p>
           <InvoiceRequestForm client={client} endpoint={path + '/invoice-request'} />
         </>}

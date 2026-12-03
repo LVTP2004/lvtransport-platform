@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { EmailCodeForm, type EmailCodeSignIn } from '../../../admin/src/modules/auth/components/EmailCodeForm';
 import { FounderOperationsMap } from './FounderOperationsMap';
+import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from './StagingCheckoutPayment';
 import { EmailLinkForm, type EmailSignIn } from '../../../admin/src/modules/auth/components/EmailLinkForm';
 import { useEffect, useRef, useState } from 'react';
 import { createLVTransportFirebaseProvider, OperationsRequestError, VerifiedOperationsClient, type VerifiedPortalIdentity } from '@lvtransport/auth';
@@ -44,7 +45,9 @@ function Panel({ title, eyebrow, children, className = '' }: { title: string; ey
 }
 
 type FinanceTotals = { capturedMinor: number; refundedMinor: number; netMinor: number };
+type BookingFare = { id: string; reference: string; estimatedFare: EstimatedFare | null; confirmedFare: ConfirmedFare | null };
 type FinanceSnapshot = { currency: 'EUR'; totals: FinanceTotals;
+  fares?: BookingFare[];
   externalSettlementBasis?: { driverId: string; driverName: string | null; netMinor: number; unresolvedRefundMinor: number;
     rides: (FinanceTotals & { reference: string; unresolvedRefundMinor: number })[] }[];
   payments: (FinanceTotals & { reference: string; receipt: string; observedAt: string;
@@ -54,6 +57,20 @@ type FinanceSnapshot = { currency: 'EUR'; totals: FinanceTotals;
 const financeEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
 const stagingFinance = financeEnv?.MODE === 'staging' && financeEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
 const euro = new Intl.NumberFormat('en-BE', { style: 'currency', currency: 'EUR' });
+
+export function FounderBookingFares({ fares }: { fares?: BookingFare[] }) {
+  return <Panel title="Booking fares">
+    {!fares ? <Unavailable text="Booking fare data is unavailable." />
+      : !fares.length ? <Unavailable text="No booking fares recorded." />
+      : <ul className="fd-feed">{fares.map(fare => <li key={fare.id}>
+        <details>
+          <summary>{fare.reference}</summary>
+          {fare.estimatedFare && <EstimatedFareBreakdown fare={fare.estimatedFare} language="en" />}
+          {fare.confirmedFare && <p>Confirmed test fare · {euro.format(fare.confirmedFare.amountMinor / 100)} · Payment revision {fare.confirmedFare.revision}</p>}
+        </details>
+      </li>)}</ul>}
+  </Panel>;
+}
 
 export default function FounderDashboard() {
   const [section, setSection] = useState('overview'), [menuOpen, setMenuOpen] = useState(false), [days, setDays] = useState(30);
@@ -250,7 +267,7 @@ export default function FounderDashboard() {
           <div className="fd-column">{moniPanel}<Panel title="Pending Decisions" eyebrow="Separate governance authority"><Unavailable text="No approval provider connected. No decisions can be approved from this view." /></Panel><Panel title="Strategic Initiatives" eyebrow="Source not connected"><Unavailable text="No verified roadmap or progress records connected." /></Panel></div></div>{systemHealth}</>
           : section === 'operations' || section === 'control' || section === 'attention' ? <Panel title={activeTitle}>{bookingsTable(section === 'attention' ? attention : snapshot?.bookings ?? [])}<Link className="fd-panel-link" to="/admin">Manage bookings in the authorized Admin portal →</Link></Panel>
           : section === 'drivers' ? <div className="fd-two-columns"><Panel title="Drivers">{!snapshot ? <Unavailable text="Sign in to load authorized driver observations." /> : !snapshot.drivers.length ? <Unavailable text="No driver observations recorded." /> : <ul className="fd-feed">{snapshot.drivers.map(driver => <li key={driver.id}><strong>{driver.name}</strong><span>{clock - Date.parse(driver.lastSeenAt) > 120000 ? 'unknown' : driver.status}</span><small>{formatTime(driver.lastSeenAt)}</small></li>)}</ul>}</Panel><Panel title="Vehicles">{!snapshot ? <Unavailable text="Sign in to load registered vehicles." /> : !snapshot.vehicles.length ? <Unavailable text="No registered vehicles." /> : <ul className="fd-feed">{snapshot.vehicles.map(vehicle => <li key={vehicle.id}><strong>{vehicle.registration}</strong><span>{vehicle.name}</span><small>{vehicle.fleetType}</small></li>)}</ul>}</Panel></div>
-          : section === 'finance' && stagingFinance ? <Panel title="Stripe test payments" eyebrow="Confirmed provider data">
+          : section === 'finance' && stagingFinance ? <><FounderBookingFares fares={finance?.fares} /><Panel title="Stripe test payments" eyebrow="Confirmed provider data">
             {!finance ? <Unavailable text="Confirmed test payment data is unavailable." />
               : !finance.payments.length ? <Unavailable text="No confirmed Stripe test captures observed." />
               : <>
@@ -261,6 +278,7 @@ export default function FounderDashboard() {
                 </dl>
                 <ul className="fd-feed">{finance.payments.map(payment => <li key={payment.receipt}>
                   <strong>{payment.reference}</strong>
+                  <span>Captured {euro.format(payment.capturedMinor / 100)}</span>
                   <span>Net paid {euro.format(payment.netMinor / 100)}</span>
                   <small>Observed {formatTime(Date.parse(payment.observedAt))} · {payment.receipt}</small>
                   {payment.completedAt && <small>Completed {formatTime(Date.parse(payment.completedAt))}</small>}
@@ -290,7 +308,7 @@ export default function FounderDashboard() {
                   </li>)}</ul>
                 </section> : null}
               </>}
-          </Panel>
+          </Panel></>
           : section === 'audit' ? <>{events}<Panel title="Governance Decision Log"><Unavailable text="Lifecycle events above are not governance approvals. No governance decision source is connected." /></Panel></>
           : section === 'health' ? systemHealth : section === 'moni' ? moniPanel
           : <Panel title={activeTitle}><Unavailable text="This source is not connected. No operational values or actions are available for this section." /></Panel>}

@@ -39,7 +39,7 @@
     {
       "name": "LV Ride",
       "short_name": "Ride",
-      "url": "booking",
+      "url": "ride",
       "icons": [
         {
           "src": "icons/icon-192.svg",

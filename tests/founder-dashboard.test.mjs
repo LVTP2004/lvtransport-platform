@@ -10,7 +10,7 @@ const module = { exports: {} };
 new Function('require', 'module', 'exports', 'window', result.outputFiles[0].text)(
   require, module, module.exports, { location: { href: 'https://portal.example.invalid/founder/' } },
 );
-const { default: Dashboard, completedInPeriod, currentLocations } = module.exports;
+const { default: Dashboard, completedInPeriod, currentLocations, FounderBookingFares } = module.exports;
 
 test('unauthenticated Founder presentation exposes no operator data or implied governance authority', () => {
   const React = require('react');
@@ -47,4 +47,19 @@ test('location observations disappear when stale, terminal, invalid or future-da
   for (const status of ['completed', 'failed', 'cancelled']) assert.equal(currentLocations([{ ...sample, status }], now).length, 0);
   assert.equal(currentLocations([{ ...sample, location: { ...sample.location, lat: 95 } }], now).length, 0);
   assert.equal(currentLocations([{ ...sample, location: { ...sample.location, capturedAt: '2026-11-16T12:05:00Z' } }], now).length, 0);
+});
+
+test('Founder lists estimates before capture and distinguishes confirmed revisions from persisted components', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const render = fares => renderToStaticMarkup(React.createElement(FounderBookingFares, { fares }));
+  const estimatedFare = { total: 35.25, components: { base: 12, durationCharge: 0 } };
+  const fare = { id: 'ride', reference: '12345', estimatedFare, confirmedFare: null };
+  const pending = render([fare]);
+  assert.match(pending, /12345.*Estimated fare.*Base fare.*Duration charge.*0[.,]00.*Estimated total.*35[.,]25/);
+  assert.doesNotMatch(pending, /Distance charge|Confirmed test fare|Captured|Refunded/);
+  const revised = render([{ ...fare, confirmedFare: { amountMinor: 4210, revision: 2 } }]);
+  assert.match(revised, /Estimated total.*35[.,]25.*Confirmed test fare.*42[.,]10.*Payment revision 2/);
+  assert.match(render([{ ...fare, estimatedFare: { total: 35.25, components: {} } }]), /Estimated total.*35[.,]25/);
+  assert.match(render(undefined), /Booking fare data is unavailable/);
 });

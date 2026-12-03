@@ -5,7 +5,6 @@ import { bookingRepository, type BookingRepository } from './repository.js';
 import { TERMINAL_BOOKING_STATUSES, type CanonicalBookingLifecycleStatus } from '../../types/lifecycle.js';
 import { validateLifecycleTransition } from './lifecycle-validation.js';
 import { DomainError } from '../../errors/domain-error.js';
-import { createBookingDuplicateFingerprint } from './fingerprint.js';
 import { projectOperationalBooking } from './operational-projection.js';
 import { logger } from '../../utils/logger.js';
 
@@ -47,21 +46,6 @@ export function createBookingFlowService(
   };
   return {
     async createBooking(input: CreateBookingDto, idempotencyKey: string): Promise<BookingRecord> {
-      const existing = await repository.findByIdempotencyKey(idempotencyKey);
-      if (existing) {
-        if ((existing.customerIdentityVerified === true) !== (input.customerIdentityVerified === true)
-            || (input.customerIdentityVerified === true && existing.customerId !== input.customerId)) {
-          throw new Error('Booking identity scope conflict');
-        }
-        return projectPersisted(existing);
-      }
-
-      const duplicateFingerprint = createBookingDuplicateFingerprint(input);
-      if (duplicateFingerprint) {
-        const recentDuplicate = await repository.findRecentDuplicateFingerprint(duplicateFingerprint, 2 * 60_000);
-        if (recentDuplicate) return projectPersisted(recentDuplicate);
-      }
-
       const now = new Date().toISOString();
       const booking: BookingRecord = {
         id: randomUUID(),
@@ -109,7 +93,7 @@ export function createBookingFlowService(
         }
       };
 
-      return projectPersisted(await repository.create(booking));
+      return projectPersisted(await repository.create(booking, 2 * 60_000));
     },
 
     async getPublicBookingStatus(reference: string) {

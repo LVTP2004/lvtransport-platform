@@ -6,7 +6,7 @@ import type { BookingRecord } from './dto.js';
 import { createBookingDuplicateFingerprint } from './fingerprint.js';
 
 export interface BookingRepository {
-  create(record: BookingRecord): Promise<BookingRecord>;
+  create(record: BookingRecord, duplicateWindowMs?: number): Promise<BookingRecord>;
   update(record: BookingRecord): Promise<BookingRecord>;
   findByIdempotencyKey(idempotencyKey: string): Promise<BookingRecord | null>;
   findRecentDuplicateFingerprint(fingerprint: string, maxAgeMs: number): Promise<BookingRecord | null>;
@@ -97,26 +97,32 @@ export class FileBookingRepository implements BookingRepository {
 
   snapshot(): BookingStore { return this.readStore(); }
 
-  async create(record: BookingRecord): Promise<BookingRecord> {
+  async create(record: BookingRecord, duplicateWindowMs?: number): Promise<BookingRecord> {
     const store = this.readStore();
     const idempotencyKey = record.lifecycle.initIdempotencyKey;
-    if (store.idempotencyIndex[idempotencyKey]) {
-      const existing = store.bookings.find((b) => b.id === store.idempotencyIndex[idempotencyKey]);
-      if (existing) {
-        if ((existing.customerIdentityVerified === true) !== (record.customerIdentityVerified === true)
-            || (record.customerIdentityVerified === true && existing.customerId !== record.customerId)) {
-          throw new Error('Booking identity scope conflict');
-        }
-        return existing;
-      }
+    const existingId = store.idempotencyIndex[idempotencyKey];
+    const existing = existingId ? store.bookings.find(booking => booking.id === existingId) : undefined;
+    const fingerprint = createBookingDuplicateFingerprint(record);
+    // Resolve duplicates within the same synchronous write as the request key.
+    const matched = existing ?? (fingerprint && duplicateWindowMs !== undefined
+      ? this.findRecentDuplicate(store, fingerprint, duplicateWindowMs)
+      : null);
+    if (matched && ((matched.customerIdentityVerified === true) !== (record.customerIdentityVerified === true)
+        || (record.customerIdentityVerified === true && matched.customerId !== record.customerId))) {
+      throw new Error('Booking identity scope conflict');
+    }
+    if (existing) return existing;
+
+    store.idempotencyIndex = { ...store.idempotencyIndex, [idempotencyKey]: matched?.id ?? record.id };
+    if (matched) {
+      this.writeStore(store);
+      return matched;
     }
 
     const used = new Set(store.bookings.map(booking => booking.referenceCode));
     const referenceCode = used.has(record.referenceCode) ? createReferenceCode(used) : record.referenceCode;
     const saved = referenceCode === record.referenceCode ? record : { ...record, referenceCode };
     store.bookings.unshift(saved);
-    store.idempotencyIndex[idempotencyKey] = record.id;
-    const fingerprint = createBookingDuplicateFingerprint(record);
     if (fingerprint) {
       store.fingerprintIndex ??= {};
       store.fingerprintIndex[fingerprint] = { bookingId: record.id, createdAt: record.createdAt };
@@ -147,7 +153,10 @@ export class FileBookingRepository implements BookingRepository {
   }
 
   async findRecentDuplicateFingerprint(fingerprint: string, maxAgeMs: number): Promise<BookingRecord | null> {
-    const store = this.readStore();
+    return this.findRecentDuplicate(this.readStore(), fingerprint, maxAgeMs);
+  }
+
+  private findRecentDuplicate(store: BookingStore, fingerprint: string, maxAgeMs: number): BookingRecord | null {
     const entry = store.fingerprintIndex?.[fingerprint];
     if (!entry) return null;
     const age = Date.now() - new Date(entry.createdAt).getTime();

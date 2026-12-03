@@ -1,6 +1,6 @@
 import { bookingStatusLabel } from '../modules/booking/BookingStatus'
 import { FormEvent, lazy, Suspense, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import type { CustomerConnection } from './CustomerAccount'
 import { routePrices } from '../modules/pricing/constants/route-prices'
 import { bookingSchedule } from '../modules/moni/services/booking-time'
@@ -134,7 +134,7 @@ export default function Booking() {
   return (
     <main style={{ background: '#070707', color: 'white', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif' }}>
       <section style={{ maxWidth: 1180, margin: '0 auto', padding: '56px 22px' }}>
-        <a href="/" style={{ color: gold, textDecoration: 'none', fontWeight: 800 }}>← LV Transport</a>
+        <Link to="/" style={{ color: gold, textDecoration: 'none', fontWeight: 800 }}>← LV Transport</Link>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))', gap: 24, marginTop: 28 }}>
           <form onSubmit={submitBooking} style={{ border: '1px solid rgba(212,175,55,.22)', borderRadius: 28, padding: 24, background: '#101010' }}>
@@ -142,9 +142,9 @@ export default function Booking() {
             <h1 style={{ fontSize: 42, margin: '8px 0 18px' }}>Reserveer uw rit</h1>
 
             <div style={{ display: 'grid', gap: 14 }}>
-              <input style={fieldStyle} placeholder="Naam klant" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-              <input style={fieldStyle} placeholder="Telefoon / WhatsApp" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} required />
-              <input style={fieldStyle} placeholder="E-mail" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+              <input style={fieldStyle} aria-label="Naam klant" placeholder="Naam klant" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+              <input style={fieldStyle} aria-label="Telefoon / WhatsApp" placeholder="Telefoon / WhatsApp" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} required />
+              <input style={fieldStyle} aria-label="E-mail" placeholder="E-mail" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
               <input style={fieldStyle} aria-label="Vertrekadres" placeholder="Bijv. Antwerpen-Centraal" list="booking-places" autoComplete="off" value={form.pickup} onChange={(e) => setForm({ ...form, pickup: e.target.value })} required />
               <input style={fieldStyle} aria-label="Bestemming" placeholder="Bijv. Luchthaven Zaventem" list="booking-places" autoComplete="off" value={form.destination} onChange={(e) => setForm({ ...form, destination: e.target.value })} required />
               <datalist id="booking-places">
@@ -159,13 +159,13 @@ export default function Booking() {
                 <input style={fieldStyle} type="time" aria-label="Vertrektijd" aria-describedby="booking-timezone" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} required />
               </div>
 
-              <select style={fieldStyle} value={form.serviceType} onChange={(e) => setForm({ ...form, serviceType: e.target.value })}>
+              <select style={fieldStyle} aria-label="Rittype" value={form.serviceType} onChange={(e) => setForm({ ...form, serviceType: e.target.value })}>
                 <option value="airport">Airport</option>
                 <option value="standard">Standaard</option>
                 <option value="business">Business/VIP</option>
               </select>
 
-              <textarea style={{ ...fieldStyle, minHeight: 96, resize: 'vertical' }} placeholder="Opmerking: vlucht, bagage, kinderstoel, voorkeurstaal..." value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+              <textarea style={{ ...fieldStyle, minHeight: 96, resize: 'vertical' }} aria-label="Opmerking" placeholder="Opmerking: vlucht, bagage, kinderstoel, voorkeurstaal..." value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
 
               <section data-booking-price aria-label="Prijsindicatie" aria-live="polite"
                 style={{ border: '1px solid rgba(212,175,55,.25)', borderRadius: 14, padding: '12px 16px' }}>
@@ -200,7 +200,7 @@ export default function Booking() {
           <h2 style={{ fontSize: 36, margin: '8px 0 16px' }}>Controleer uw aanvraag</h2>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 12 }}>
-            <input style={fieldStyle} placeholder="Bijvoorbeeld 48271" value={trackingCode} onChange={(e) => updateTrackingCode(e.target.value)} />
+            <input style={fieldStyle} aria-label="Ritcode" placeholder="Bijvoorbeeld 48271" value={trackingCode} onChange={(e) => updateTrackingCode(e.target.value)} />
             <button type="button" disabled={trackingLoading || !trackingCode.trim()} onClick={lookupTracking} style={{ border: 0, borderRadius: 16, padding: '0 18px', background: gold, color: '#080808', fontWeight: 900 }}>
               {trackingLoading ? 'Controleren...' : 'Controleer status'}
             </button>

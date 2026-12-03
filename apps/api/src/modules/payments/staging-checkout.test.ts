@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -18,10 +20,11 @@ async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'lvtp-checkout-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, 'bookings.json');
-  async function setRide(status: string) {
+  async function setRide(status: string, fareQuote: object | null = { fareTotal: 35.25 }) {
     await writeFile(path, JSON.stringify({ bookings: [{
       id: 'ride', referenceCode: '12345', status, lifecycle: { state: status, version: 1, transitions: [] },
-      assignment: { driverId: 'driver', vehicleId: 'vehicle' }, customerId: 'customer', customerIdentityVerified: true, fareQuote: { fareTotal: 35.25 },
+      assignment: { driverId: 'driver', vehicleId: 'vehicle' }, customerId: 'customer', customerIdentityVerified: true,
+      ...(fareQuote ? { fareQuote } : {}),
     }], idempotencyIndex: {} }));
   }
   await setRide('pending');
@@ -33,8 +36,10 @@ async function fixture(t: TestContext) {
   type Session = { id: string; amount_total: number; currency: string; status: string; url: string; payment_intent?: Intent };
   const sessions: Session[] = [];
   const writes: Array<{ operation: string; key: string | null }> = [];
+  const providerCalls: string[] = [];
   const fakeStripe: typeof fetch = async (input, options) => {
     const url = new URL(String(input));
+    providerCalls.push(url.pathname);
     const parts = url.pathname.split('/');
     const action = parts.at(-1);
     const json = (body: object) => Response.json({ ...body, livemode: false });
@@ -70,13 +75,17 @@ async function fixture(t: TestContext) {
     assert.ok(session);
     return json(session);
   };
-  async function start(webhooks?: ReturnType<typeof createStagingCheckoutWebhooks>) {
+  function createApp(webhooks?: ReturnType<typeof createStagingCheckoutWebhooks>) {
     const app = express();
     if (webhooks) app.use(webhooks.router);
     app.use(express.json());
     app.use(createStagingCheckout(new FileBookingRepository(path), join(root, 'checkout'), 'sk_test_fixture',
       'http://localhost:43210', verifier, verifier, fakeStripe, webhooks, new Set(['finance'])));
     app.use('/operations', createBookingOperationsRoutes(verifier, createBookingOperations(new FileBookingRepository(path)), true));
+    return app;
+  }
+  async function start(webhooks?: ReturnType<typeof createStagingCheckoutWebhooks>) {
+    const app = createApp(webhooks);
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
@@ -94,7 +103,7 @@ async function fixture(t: TestContext) {
       },
     };
   }
-  return { sessions, writes, start, setRide, authorize(index: number) {
+  return { sessions, writes, providerCalls, start, createApp, setRide, authorize(index: number) {
     const session = sessions[index];
     session.status = 'complete';
     session.payment_intent = { id: 'pi_' + (index + 1), status: 'requires_capture', amount: session.amount_total, currency: 'eur',
@@ -104,6 +113,86 @@ async function fixture(t: TestContext) {
 const customer = '/customer/staging-checkout/ride';
 const confirm = '/operations/staging-checkout/ride/confirm';
 const accepts = (expectedAmountMinor: number, expectedRevision: number) => ({ expectedAmountMinor, expectedRevision });
+
+// Exercise the real Express routes with temporary stores and no listening socket.
+function dispatch(app: ReturnType<typeof express>) {
+  return (route: string, actor: string, body?: object) => new Promise<{ status: number; body: any }>(resolve => {
+    const req = Object.assign(new IncomingMessage(new Socket()), {
+      method: body ? 'POST' : 'GET', url: route, headers: { authorization: 'Bearer ' + actor }, body,
+    });
+    const res = new ServerResponse(req);
+    res.end = ((data?: string | Buffer) => {
+      const json = String(res.getHeader('Content-Type')).startsWith('application/json');
+      resolve({ status: res.statusCode, body: json && data ? JSON.parse(data.toString()) : null });
+      return res;
+    }) as typeof res.end;
+    app(req, res);
+  });
+}
+
+test('persisted fare reads respect portal roles and separate estimates, revisions, captures and refunds', async t => {
+  const f = await fixture(t);
+  const call = dispatch(f.createApp());
+  const rideFare = customer + '?view=fare';
+  const finance = '/operations/staging-checkout/finance';
+  const components = { base: 12, distanceCharge: 23.25, durationCharge: 0 };
+  const quote = { fareTotal: 35.25, breakdown: { ...components, total: 35.25, internalField: 17 } };
+  const estimate = { total: 35.25, components };
+  await f.setRide('pending', quote);
+
+  for (const actor of ['other', 'admin', 'founder', 'driver']) assert.equal((await call(rideFare, actor)).status, 404);
+  for (const actor of ['customer', 'founder', 'driver']) assert.equal((await call(confirm, actor)).status, 403);
+  for (const actor of ['customer', 'admin', 'driver']) assert.equal((await call(finance, actor)).status, 403);
+  assert.equal((await call(rideFare, 'invalid')).status, 401);
+
+  assert.deepEqual((await call(rideFare, 'customer')).body, { success: true, estimatedFare: estimate });
+  assert.deepEqual((await call(confirm, 'admin')).body,
+    { success: true, estimatedFare: estimate, confirmedFare: null, settlement: null });
+  const founderFare = { id: 'ride', reference: '12345', estimatedFare: estimate, confirmedFare: null };
+  const pending = (await call(finance, 'founder')).body;
+  assert.deepEqual(pending.fares, [founderFare]);
+  assert.deepEqual(pending.payments, []);
+  assert.equal(f.providerCalls.length, 0);
+
+  assert.equal((await call(confirm, 'admin', {})).body.amountMinor, 3525);
+  assert.equal((await call(confirm, 'admin', { amountMinor: 4210 })).body.revision, 2);
+  const confirmed = { amountMinor: 4210, revision: 2 };
+  assert.deepEqual((await call(confirm, 'admin')).body.confirmedFare, confirmed);
+  assert.deepEqual((await call(finance, 'founder')).body.fares, [{ ...founderFare, confirmedFare: confirmed }]);
+  assert.equal(f.providerCalls.length, 0);
+
+  assert.equal((await call(customer, 'customer', accepts(4210, 2))).status, 200);
+  f.authorize(0);
+  await f.setRide('completed', quote);
+  assert.equal((await call(customer, 'customer')).body.payment.status, 'captured');
+  const refunds = '/operations/staging-checkout/ride/refunds';
+  assert.equal((await call(refunds, 'admin', { requestId: 'partial-refund', amountMinor: 1000, reason: 'Synthetic refund' })).status, 200);
+  assert.equal((await call(refunds + '/partial-refund/approve', 'finance', {})).status, 200);
+
+  const calls = f.providerCalls.length;
+  const afterRestart = dispatch(f.createApp());
+  assert.deepEqual((await afterRestart(rideFare, 'customer')).body.estimatedFare, estimate);
+  assert.deepEqual((await afterRestart(confirm, 'admin')).body,
+    { success: true, estimatedFare: estimate, confirmedFare: confirmed, settlement: { capturedMinor: 4210, refundedMinor: 1000 } });
+  const settled = (await afterRestart(finance, 'founder')).body;
+  assert.deepEqual(settled.fares, [{ ...founderFare, confirmedFare: confirmed }]);
+  assert.deepEqual(settled.totals, { capturedMinor: 4210, refundedMinor: 1000, netMinor: 3210 });
+  assert.equal(f.providerCalls.length, calls);
+});
+
+test('older bookings expose only the estimate fields that were persisted', async t => {
+  const f = await fixture(t);
+  const call = dispatch(f.createApp());
+  const path = customer + '?view=fare';
+  assert.deepEqual((await call(path, 'customer')).body.estimatedFare, { total: 35.25, components: {} });
+  await f.setRide('pending', { fareTotal: 35.25, breakdown: { durationCharge: 0, distanceCharge: '15' } });
+  assert.deepEqual((await call(path, 'customer')).body.estimatedFare, { total: 35.25, components: { durationCharge: 0 } });
+  await f.setRide('pending', null);
+  assert.equal((await call(path, 'customer')).body.estimatedFare, null);
+  assert.equal((await call(confirm, 'admin', {})).status, 409);
+  assert.equal((await call(confirm, 'admin', { amountMinor: 4210 })).body.amountMinor, 4210);
+  assert.equal(f.providerCalls.length, 0);
+});
 
 test('staging refunds require separate finance approval and preserve the remaining balance across retries', async t => {
   const f = await fixture(t);

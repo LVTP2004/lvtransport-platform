@@ -1,6 +1,6 @@
 import { EmailCodeForm, type EmailCodeSignIn } from './EmailCodeForm';
 import { EmailLinkForm, type EmailSignIn } from './EmailLinkForm';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { LVTP_MICROSOFT_SIGN_IN_ENABLED, OperationsRequestError, VerifiedOperationsClient, type PortalOAuthProvider, type VerifiedPortalIdentity } from '@lvtransport/auth';
 import type { FirebaseAuthProvider } from '@lvtransport/auth';
 
@@ -54,14 +54,19 @@ function loginErrorMessage(error: unknown): string {
 }
 
 /** Only a verified API session can mount the operational child. */
-export function GoogleLoginBoundary({ title, createProvider, expectedRole, renderOperations, suggestedEmail, signInMessage }: {
+export function GoogleLoginBoundary({ title, createProvider, expectedRole, renderOperations, suggestedEmail, signInMessage, embedded = false }: {
   title: string;
   createProvider: () => FirebaseAuthProvider;
   expectedRole: 'admin' | 'driver' | 'customer';
   renderOperations: (connection: Connected) => ReactNode;
   suggestedEmail?: string;
   signInMessage?: string;
+  embedded?: boolean;
 }) {
+  const titleId = useId();
+  const headingId = embedded ? titleId : undefined;
+  const Container = embedded ? 'section' : 'main';
+  const Heading = embedded ? 'h2' : 'h1';
   const clientRef = useRef<VerifiedOperationsClient | null>(null);
   const pending = useRef(false);
   const alive = useRef(true);
@@ -170,8 +175,8 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
       if (alive.current) setBusy(false);
     }
   }
-  return <main className="min-h-screen bg-zinc-950 p-6 text-white">
-    <h1 className="text-3xl mb-4">{title}</h1>
+  return <Container aria-labelledby={headingId} className="min-h-screen bg-zinc-950 p-6 text-white">
+    <Heading id={headingId} className="text-3xl mb-4">{title}</Heading>
     <p role="status">{expectedRole === 'customer' ? (connection ? 'Uw account is verbonden.' : signInMessage ?? 'Meld u aan om uw eigen reserveringen te bekijken.')
       : connection ? 'Operational access verified by the server.' : 'Sign in to access this panel.'}</p>
     {error && <p role="alert">{error}</p>}
@@ -189,5 +194,5 @@ export function GoogleLoginBoundary({ title, createProvider, expectedRole, rende
         {microsoft.link}
       </button>)}
     {connection && renderOperations(connection)}
-  </main>;
+  </Container>;
 }

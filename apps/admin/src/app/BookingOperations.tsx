@@ -1,4 +1,5 @@
 import { FounderOperationsMap } from '../../../web/src/pages/FounderOperationsMap';
+import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from '../../../web/src/pages/StagingCheckoutPayment';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { VerifiedOperationsClient } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
@@ -17,6 +18,41 @@ type Vehicle = { id: string; registration: string; name: string; fleetType: stri
 const terminal = new Set(['completed', 'cancelled', 'failed']);
 const checkoutEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
 const checkoutEnabled = checkoutEnv?.MODE === 'staging' && checkoutEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
+const euro = new Intl.NumberFormat('en-BE', { style: 'currency', currency: 'EUR' });
+type FareDetails = {
+  estimatedFare: EstimatedFare | null;
+  confirmedFare: ConfirmedFare | null;
+  settlement: { capturedMinor: number; refundedMinor: number } | null;
+};
+
+function BookingFareDetails({ client, path, updated }: { client: VerifiedOperationsClient; path: string; updated: Date | null }) {
+  const [open, setOpen] = useState(false);
+  const [fare, setFare] = useState<FareDetails>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void client.request<FareDetails>(path).then(result => {
+      if (active) { setFare(result); setError(false); }
+    }).catch(() => {
+      if (active) { setFare(undefined); setError(true); }
+    });
+    return () => { active = false; };
+  }, [client, path, open, updated]);
+
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Fare details</summary>
+    {!fare && <p role="status">{error ? 'Fare details could not be loaded.' : 'Loading fare details…'}</p>}
+    {fare && <>
+      {fare.estimatedFare ? <EstimatedFareBreakdown fare={fare.estimatedFare} language="en" /> : <p>No estimated fare recorded.</p>}
+      {fare.confirmedFare && <p>Confirmed test fare · {euro.format(fare.confirmedFare.amountMinor / 100)} · Payment revision {fare.confirmedFare.revision}</p>}
+      {fare.settlement && <dl>
+        <div><dt>Captured in test mode</dt><dd>{euro.format(fare.settlement.capturedMinor / 100)}</dd></div>
+        <div><dt>Refunded in test mode</dt><dd>{euro.format(fare.settlement.refundedMinor / 100)}</dd></div>
+      </dl>}
+    </>}
+  </details>;
+}
 
 export function BookingOperations({ client }: { client: VerifiedOperationsClient }) {
   const [section, setSection] = useState<'reservations' | 'vehicles' | 'drivers'>('reservations');
@@ -33,7 +69,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
   const mounted = useRef(true), sequence = useRef(0);
   const [error, setError] = useState('');
   const [vehicleFeedback, setVehicleFeedback] = useState('');
-  const [updated, setUpdated] = useState('');
+  const [updated, setUpdated] = useState<Date | null>(null);
   const refresh = useCallback(async () => {
     const attempt = ++sequence.current;
     const [b, d, v, a] = await Promise.all([
@@ -45,7 +81,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     if (!mounted.current || attempt !== sequence.current) return;
     setApplications(a.applications);
     setBookings(b.bookings); setDrivers(d.drivers); setVehicles(v.vehicles);
-    setUpdated(new Date().toLocaleTimeString()); setError('');
+    setUpdated(new Date()); setError('');
   }, [client]);
   useEffect(() => {
     mounted.current = true;
@@ -126,7 +162,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       <button aria-current={section === 'drivers' ? 'page' : undefined} onClick={() => setSection('drivers')}>Drivers</button>
     </nav>
     <div className="lv-operations-body">
-    <header><h2 className="text-xl">Bookings and dispatch</h2><p>Last loaded: {updated || 'Not loaded'}</p>
+    <header><h2 className="text-xl">Bookings and dispatch</h2><p>Last loaded: {updated?.toLocaleTimeString() ?? 'Not loaded'}</p>
       <button disabled={busy} onClick={() => void run(refresh)}>Refresh</button></header>
     {section === 'drivers' && <section className="lv-operations-panel space-y-3">
       <h3>Driver applications</h3>
@@ -187,6 +223,8 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       {updated && !bookings.length && <p>No bookings loaded.</p>}
       {queue.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
         <h3>{booking.referenceCode} · {booking.status}</h3>
+        {checkoutEnabled && <BookingFareDetails client={client} updated={updated}
+          path={`/operations/staging-checkout/${encodeURIComponent(booking.id)}/confirm`} />}
         {checkoutEnabled && !terminal.has(booking.status) && <form onSubmit={event => {
           event.preventDefault();
           const value = (testFares[booking.id] ?? '').trim();

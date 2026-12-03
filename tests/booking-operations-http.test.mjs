@@ -15,6 +15,7 @@ const express = apiRequire('express');
 const source = name => JSON.stringify(path.join(root, name));
 const bundle = await build({ stdin: { contents: `
 export { createBookingFlowService } from ${source('apps/api/src/modules/bookings/service.ts')};
+export { createBookingOperations } from ${source('apps/api/src/modules/bookings/operations.ts')};
 export { FileBookingRepository } from ${source('apps/api/src/modules/bookings/repository.ts')};
 export { publicRateLimit } from ${source('apps/api/src/routes/v1/public-rate-limit.ts')};
 export { respondToMoniRide } from ${source('apps/api/src/routes/v1/moni-ride.routes.ts')};
@@ -120,6 +121,92 @@ test('fingerprint duplicate also reuses persisted identity; a fresh runtime rebu
   const count = restarted.realtimeOrchestratorService.listBookings()[0].lifecycleEventLog.length;
   await recovered.listBookings();
   assert.equal(restarted.realtimeOrchestratorService.listBookings()[0].lifecycleEventLog.length, count);
+});
+
+test('a deduplicated HTTP intake key still resolves to the same booking after restart and fingerprint expiry', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const repository = new m.FileBookingRepository(f.filename);
+  const api = await http(t, m, m.createBookingFlowService(repository));
+  const original = await api.create(payload, 'synthetic-original-intake');
+  assert.equal(original.status, 201);
+  const confirmation = await original.json();
+  const duplicate = await api.create(payload, 'synthetic-duplicate-intake');
+  assert.equal(duplicate.status, 201);
+  assert.deepEqual(await duplicate.json(), confirmation);
+
+  const [booked] = await repository.list();
+  t.mock.method(Date, 'now', () => Date.parse(booked.createdAt) + 121_000);
+  const restarted = load();
+  const recoveredRepository = new restarted.FileBookingRepository(f.filename);
+  const recovered = await http(t, restarted, restarted.createBookingFlowService(recoveredRepository));
+  const retry = await recovered.create(payload, 'synthetic-duplicate-intake');
+  assert.equal(retry.status, 201);
+  assert.deepEqual(await retry.json(), confirmation);
+  assert.deepEqual(await recoveredRepository.list(), [booked]);
+
+  const newRequest = await recovered.create(payload, 'synthetic-intake-after-window');
+  assert.equal(newRequest.status, 201);
+  assert.notEqual((await newRequest.json()).booking.referenceCode, booked.referenceCode);
+});
+
+test('concurrent intake with different request keys persists one booking for a recent fingerprint', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const repository = new m.FileBookingRepository(f.filename);
+  const service = m.createBookingFlowService(repository);
+  const [first, second] = await Promise.all([
+    service.createBooking(payload, 'synthetic-concurrent-first'),
+    service.createBooking(payload, 'synthetic-concurrent-second'),
+  ]);
+  assert.equal(second.id, first.id);
+  assert.equal(second.referenceCode, first.referenceCode);
+  assert.deepEqual((await repository.list()).map(booking => booking.id), [first.id]);
+});
+
+test('active assignments reject a second driver and cancellation survives a fresh runtime', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const repository = new m.FileBookingRepository(f.filename);
+  const service = m.createBookingFlowService(repository);
+  const api = await http(t, m, service);
+  assert.equal((await api.create(payload, 'synthetic-assignment-intake')).status, 201);
+  const [booked] = await repository.list();
+
+  const admin = { userId: 'synthetic-tower', role: 'admin', status: 'active' };
+  const firstDriver = { userId: 'synthetic-driver-one', role: 'driver', status: 'active' };
+  const secondDriver = { ...firstDriver, userId: 'synthetic-driver-two' };
+  const resolveDriver = async id => ({ id, name: id });
+  const now = () => new Date('2026-11-15T12:00:00Z');
+  const operations = m.createBookingOperations(repository, resolveDriver, now);
+  const own = operations.createVehicle(admin, { registration: 'SYN-1', name: 'Synthetic vehicle one', fleetType: 'own' });
+  const external = operations.createVehicle(admin, { registration: 'SYN-2', name: 'Synthetic vehicle two', fleetType: 'external' });
+  await operations.presence(firstDriver, { availability: 'available', vehicleId: own.id });
+  await operations.presence(secondDriver, { availability: 'available', vehicleId: external.id });
+  const assigned = await operations.assign(admin, booked.id,
+    { driverId: firstDriver.userId, expectedVersion: 1 }, 'synthetic-first-assignment');
+  await assert.rejects(operations.assign(admin, booked.id,
+    { driverId: secondDriver.userId, expectedVersion: 2 }, 'synthetic-attempted-replacement'),
+  { status: 409, code: 'BOOKING_ALREADY_ASSIGNED' });
+  assert.deepEqual(operations.listBookings(admin)[0].assignment, assigned.booking.assignment);
+  assert.deepEqual(operations.listBookings(secondDriver), []);
+
+  const cancellation = { status: 'cancelled', expectedVersion: 2 };
+  const cancelKey = 'synthetic-assigned-cancellation';
+  const cancelled = operations.transition(admin, booked.id, cancellation, cancelKey);
+  const restarted = load();
+  const recoveredRepository = new restarted.FileBookingRepository(f.filename);
+  const recovered = restarted.createBookingOperations(recoveredRepository, resolveDriver, now);
+  const replay = recovered.transition(admin, booked.id, cancellation, cancelKey);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.operation, cancelled.operation);
+  assert.deepEqual(replay.booking.transitions.map(entry => entry.to), ['pending', 'assigned', 'cancelled']);
+  assert.equal(recovered.ownDriver(firstDriver).status, 'available');
+
+  const recoveredApi = await http(t, restarted, restarted.createBookingFlowService(recoveredRepository));
+  const tracking = await fetch(`${recoveredApi.base}/tracking/booking/${booked.referenceCode}`);
+  assert.equal(tracking.status, 200);
+  assert.deepEqual((await tracking.json()).booking, { referenceCode: booked.referenceCode, status: 'cancelled' });
 });
 
 test('projection failure after durable write still acknowledges the booking and retries without duplicate persistence', async t => {

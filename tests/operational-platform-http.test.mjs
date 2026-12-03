@@ -24,6 +24,7 @@ export { createCustomerBookingRoutes } from ${src('apps/api/src/routes/v1/custom
 export { createBookingOperations } from ${src('apps/api/src/modules/bookings/operations.ts')};
 export { createCustomerAccountRoutes } from ${src('apps/api/src/routes/v1/customer-account.routes.ts')};
 export { createBookingOperationsRoutes } from ${src('apps/api/src/routes/v1/booking-operations.routes.ts')};
+export { createStagingCheckout } from ${src('apps/api/src/modules/payments/staging-checkout.ts')};
 ` }, bundle: true, write: false, platform: 'node', format: 'cjs', external: ['express', 'firebase-admin/app', 'firebase-admin/auth'] });
 function load() {
   const module = { exports: {} };
@@ -33,7 +34,7 @@ function load() {
 const input = { pickup: 'Synthetic pickup', destination: 'Synthetic destination',
   customerName: 'Synthetic customer', customerEmail: 'synthetic@example.invalid',
   scheduleAt: '2030-01-01T12:00:00Z', serviceType: 'standard' };
-async function setup(t) {
+async function setup(t, { stagingCheckout = false } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'lvtp-platform-http-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const m = load();
@@ -44,12 +45,16 @@ async function setup(t) {
   const resolveDriver = async id => { if (!authorizedDrivers.has(id)) throw new Error('Synthetic revoked account'); return { id, name: id }; };
   const operations = m.createBookingOperations(repository, resolveDriver, () => clock);
   const app = express(); app.use(express.json());
-  app.use('/api/v1', m.createCustomerBookingRoutes(m.createBookingFlowService(repository)));
   const verify = async token => {
     const role = token === 'admin' || token === 'founder' ? token : token.startsWith('customer') ? 'customer' : authorizedDrivers.has(token) ? 'driver' : null;
     if (!role) throw new Error('Synthetic rejected token');
     return { userId: token, role, status: 'active' };
   };
+  if (stagingCheckout) {
+    app.use('/api/v1', m.createStagingCheckout(repository, path.join(directory, 'checkout'), 'sk_test_fixture',
+      'http://localhost:43210', verify, verify, () => assert.fail('Fare reads must not call Stripe')));
+  }
+  app.use('/api/v1', m.createCustomerBookingRoutes(m.createBookingFlowService(repository)));
   app.use('/api/v1/operations', m.createBookingOperationsRoutes(verify, operations));
   app.use('/api/v1/health', m.healthRoutes);
   app.use('/api/v1/customer', m.createCustomerAccountRoutes(verify, m.createBookingFlowService(repository), operations));
@@ -60,7 +65,8 @@ async function setup(t) {
     const headers = { ...(actor ? { Authorization: `Bearer ${actor}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(key ? { 'Idempotency-Key': key } : {}) };
     const response = await fetch(base + route, { method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}) });
-    return { status: response.status, headers: response.headers, body: await response.json() };
+    const json = response.headers.get('content-type')?.startsWith('application/json');
+    return { status: response.status, headers: response.headers, body: json ? await response.json() : await response.text() };
   }
   const bookingResponse = await request('/bookings', null, input, 'synthetic-public-key');
   assert.equal(bookingResponse.status, 201);
@@ -388,6 +394,33 @@ test('Ride does not grant operational identities customer booking access', async
       { expectedVersion: 1 }, 'synthetic-cancel-denied')).status, 403);
   }
   assert.equal((await f.request('/customer/bookings', 'customer-one')).status, 200);
+});
+
+test('a real persisted booking estimate is visible to Ride, Tower and Founder before payment confirmation', async t => {
+  const { request, file, saved } = await setup(t, { stagingCheckout: true });
+  const intake = await request('/customer/bookings', 'customer-one', input, 'synthetic-fare-intake');
+  assert.equal(intake.status, 201);
+  const { bookings } = JSON.parse(await readFile(file, 'utf8'));
+  const booking = bookings.find(item => item.referenceCode === intake.body.booking.referenceCode);
+  const { fareTotal, breakdown: { base, distanceCharge, durationCharge } } = booking.fareQuote;
+  const estimatedFare = { total: fareTotal, components: { base, distanceCharge, durationCharge } };
+
+  const ridePath = `/customer/staging-checkout/${booking.id}?view=fare`;
+  const towerPath = `/operations/staging-checkout/${booking.id}/confirm`;
+  const founderPath = '/operations/staging-checkout/finance';
+  const ride = await request(ridePath, 'customer-one');
+  assert.equal(ride.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(ride.body.estimatedFare, estimatedFare);
+  assert.equal((await request(ridePath, 'customer-two')).status, 404);
+  assert.equal((await request(`/customer/staging-checkout/${saved.id}?view=fare`, 'customer-one')).status, 404);
+  assert.deepEqual((await request(towerPath, 'admin')).body,
+    { success: true, estimatedFare, confirmedFare: null, settlement: null });
+  assert.equal((await request(towerPath, 'driver-one')).status, 403);
+  const founder = await request(founderPath, 'founder');
+  assert.deepEqual(founder.body.fares.find(fare => fare.id === booking.id),
+    { id: booking.id, reference: booking.referenceCode, estimatedFare, confirmedFare: null });
+  assert.deepEqual(founder.body.payments, []);
+  assert.equal((await request(founderPath, 'admin')).status, 403);
 });
 
 
