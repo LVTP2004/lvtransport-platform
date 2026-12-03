@@ -262,13 +262,15 @@ test('active assignments reject a second driver and cancellation survives a fres
   await operations.presence(secondDriver, { availability: 'available', vehicleId: external.id });
   const assigned = await operations.assign(admin, booked.id,
     { driverId: firstDriver.userId, expectedVersion: 1 }, 'synthetic-first-assignment');
+  operations.transition(firstDriver, booked.id,
+    { status: 'accepted', expectedVersion: 2 }, 'synthetic-accept-first-assignment');
   await assert.rejects(operations.assign(admin, booked.id,
-    { driverId: secondDriver.userId, expectedVersion: 2 }, 'synthetic-attempted-replacement'),
+    { driverId: secondDriver.userId, expectedVersion: 3 }, 'synthetic-attempted-replacement'),
   { status: 409, code: 'BOOKING_ALREADY_ASSIGNED' });
   assert.deepEqual(operations.listBookings(admin)[0].assignment, assigned.booking.assignment);
   assert.deepEqual(operations.listBookings(secondDriver), []);
 
-  const cancellation = { status: 'cancelled', expectedVersion: 2 };
+  const cancellation = { status: 'cancelled', expectedVersion: 3 };
   const cancelKey = 'synthetic-assigned-cancellation';
   const cancelled = operations.transition(admin, booked.id, cancellation, cancelKey);
   const restarted = load();
@@ -277,7 +279,7 @@ test('active assignments reject a second driver and cancellation survives a fres
   const replay = recovered.transition(admin, booked.id, cancellation, cancelKey);
   assert.equal(replay.replayed, true);
   assert.deepEqual(replay.operation, cancelled.operation);
-  assert.deepEqual(replay.booking.transitions.map(entry => entry.to), ['pending', 'assigned', 'cancelled']);
+  assert.deepEqual(replay.booking.transitions.map(entry => entry.to), ['pending', 'assigned', 'accepted', 'cancelled']);
   assert.equal(recovered.ownDriver(firstDriver).status, 'available');
 
   const recoveredApi = await http(t, restarted, restarted.createBookingFlowService(recoveredRepository));
