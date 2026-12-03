@@ -9,6 +9,7 @@ import { createFirebaseEmailCodeService } from './auth/services/email-code.servi
 import { createFirebaseIdentityVerifier } from './auth/services/firebase-identity-verifier.js';
 import { FileBookingRepository } from './modules/bookings/repository.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
+import { notifyNewBookingViaN8n } from './modules/bookings/new-booking-notification.js';
 import { createBookingOperations } from './modules/bookings/operations.js';
 import { createStagingCheckout, isStagingCheckoutOrigin, STAGING_APP_RETURN_URL } from './modules/payments/staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './modules/payments/staging-checkout-webhooks.js';
@@ -37,7 +38,7 @@ const customer = createFirebaseIdentityVerifier(auth, projectId, Date.now, { all
 const applicant = createFirebaseIdentityVerifier(auth, projectId, Date.now,
   { allowUnassignedCustomer: true, requireVerifiedEmail: true });
 const repository = new FileBookingRepository(resolve(dataRoot, 'bookings.json'));
-const flow = createBookingFlowService(repository);
+const flow = createBookingFlowService(repository, undefined, notifyNewBookingViaN8n);
 const operations = createBookingOperations(repository, async id => {
   const driver = await auth.getUser(id);
   if (driver.disabled || driver.customClaims?.role !== 'driver' || driver.customClaims?.status !== 'active') throw Error('Driver unavailable');

@@ -7,6 +7,7 @@ import { validateLifecycleTransition } from './lifecycle-validation.js';
 import { DomainError } from '../../errors/domain-error.js';
 import { projectOperationalBooking } from './operational-projection.js';
 import { logger } from '../../utils/logger.js';
+import type { NewBookingNotification } from './new-booking-notification.js';
 
 const createSafeFareQuote = (input: CreateBookingDto, now: string) => {
   const distance = input.estimatedDistanceKm ?? 5;
@@ -33,6 +34,7 @@ const createSafeFareQuote = (input: CreateBookingDto, now: string) => {
 export function createBookingFlowService(
   repository: BookingRepository = bookingRepository,
   project: (booking: BookingRecord) => void = projectOperationalBooking,
+  notify?: (event: NewBookingNotification) => Promise<void>,
 ) {
   const projectPersisted = (booking: BookingRecord): BookingRecord => {
     try {
@@ -93,7 +95,16 @@ export function createBookingFlowService(
         }
       };
 
-      return projectPersisted(await repository.create(booking, 2 * 60_000));
+      const { booking: saved, inserted } = await repository.createWithResult(booking, 2 * 60_000);
+      if (inserted && notify) {
+        void Promise.resolve().then(() => notify({
+          referenceCode: saved.referenceCode,
+          scheduleAt: new Date(saved.scheduleAt).toISOString(),
+        })).catch(() => {
+          logger.warn('booking.new_notification.failed', { bookingId: saved.id });
+        });
+      }
+      return projectPersisted(saved);
     },
 
     async getPublicBookingStatus(reference: string) {

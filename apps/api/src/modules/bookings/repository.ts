@@ -7,6 +7,7 @@ import { createBookingDuplicateFingerprint } from './fingerprint.js';
 
 export interface BookingRepository {
   create(record: BookingRecord, duplicateWindowMs?: number): Promise<BookingRecord>;
+  createWithResult(record: BookingRecord, duplicateWindowMs?: number): Promise<{ booking: BookingRecord; inserted: boolean }>;
   update(record: BookingRecord): Promise<BookingRecord>;
   findByIdempotencyKey(idempotencyKey: string): Promise<BookingRecord | null>;
   findRecentDuplicateFingerprint(fingerprint: string, maxAgeMs: number): Promise<BookingRecord | null>;
@@ -98,6 +99,10 @@ export class FileBookingRepository implements BookingRepository {
   snapshot(): BookingStore { return this.readStore(); }
 
   async create(record: BookingRecord, duplicateWindowMs?: number): Promise<BookingRecord> {
+    return (await this.createWithResult(record, duplicateWindowMs)).booking;
+  }
+
+  async createWithResult(record: BookingRecord, duplicateWindowMs?: number) {
     const store = this.readStore();
     const idempotencyKey = record.lifecycle.initIdempotencyKey;
     const existingId = store.idempotencyIndex[idempotencyKey];
@@ -111,12 +116,12 @@ export class FileBookingRepository implements BookingRepository {
         || (record.customerIdentityVerified === true && matched.customerId !== record.customerId))) {
       throw new Error('Booking identity scope conflict');
     }
-    if (existing) return existing;
+    if (existing) return { booking: existing, inserted: false };
 
     store.idempotencyIndex = { ...store.idempotencyIndex, [idempotencyKey]: matched?.id ?? record.id };
     if (matched) {
       this.writeStore(store);
-      return matched;
+      return { booking: matched, inserted: false };
     }
 
     const used = new Set(store.bookings.map(booking => booking.referenceCode));
@@ -128,7 +133,7 @@ export class FileBookingRepository implements BookingRepository {
       store.fingerprintIndex[fingerprint] = { bookingId: record.id, createdAt: record.createdAt };
     }
     this.writeStore(store);
-    return saved;
+    return { booking: saved, inserted: true };
   }
 
   async update(record: BookingRecord): Promise<BookingRecord> {

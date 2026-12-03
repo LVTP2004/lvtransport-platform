@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,6 +15,7 @@ const express = apiRequire('express');
 const source = name => JSON.stringify(path.join(root, name));
 const bundle = await build({ stdin: { contents: `
 export { createBookingFlowService } from ${source('apps/api/src/modules/bookings/service.ts')};
+export { createNewBookingNotifier } from ${source('apps/api/src/modules/bookings/new-booking-notification.ts')};
 export { createBookingOperations } from ${source('apps/api/src/modules/bookings/operations.ts')};
 export { FileBookingRepository } from ${source('apps/api/src/modules/bookings/repository.ts')};
 export { publicRateLimit } from ${source('apps/api/src/routes/v1/public-rate-limit.ts')};
@@ -127,7 +128,9 @@ test('a deduplicated HTTP intake key still resolves to the same booking after re
   const f = await fixture(t);
   const m = load();
   const repository = new m.FileBookingRepository(f.filename);
-  const api = await http(t, m, m.createBookingFlowService(repository));
+  const notifications = [];
+  const notify = async event => { notifications.push(event); };
+  const api = await http(t, m, m.createBookingFlowService(repository, undefined, notify));
   const original = await api.create(payload, 'synthetic-original-intake');
   assert.equal(original.status, 201);
   const confirmation = await original.json();
@@ -139,29 +142,103 @@ test('a deduplicated HTTP intake key still resolves to the same booking after re
   t.mock.method(Date, 'now', () => Date.parse(booked.createdAt) + 121_000);
   const restarted = load();
   const recoveredRepository = new restarted.FileBookingRepository(f.filename);
-  const recovered = await http(t, restarted, restarted.createBookingFlowService(recoveredRepository));
+  const recovered = await http(t, restarted, restarted.createBookingFlowService(recoveredRepository, undefined, notify));
   const retry = await recovered.create(payload, 'synthetic-duplicate-intake');
   assert.equal(retry.status, 201);
   assert.deepEqual(await retry.json(), confirmation);
   assert.deepEqual(await recoveredRepository.list(), [booked]);
+  assert.deepEqual(notifications.map(event => event.referenceCode), [booked.referenceCode]);
 
   const newRequest = await recovered.create(payload, 'synthetic-intake-after-window');
   assert.equal(newRequest.status, 201);
-  assert.notEqual((await newRequest.json()).booking.referenceCode, booked.referenceCode);
+  const newReference = (await newRequest.json()).booking.referenceCode;
+  assert.notEqual(newReference, booked.referenceCode);
+  assert.deepEqual(notifications.map(event => event.referenceCode), [booked.referenceCode, newReference]);
 });
 
-test('concurrent intake with different request keys persists one booking for a recent fingerprint', async t => {
+test('notification is sent once after atomic intake and stays silent on replay after restart', async t => {
   const f = await fixture(t);
   const m = load();
+  const scheduled = { ...payload, scheduleAt: '2030-01-01T13:00:00+01:00' };
   const repository = new m.FileBookingRepository(f.filename);
-  const service = m.createBookingFlowService(repository);
-  const [first, second] = await Promise.all([
-    service.createBooking(payload, 'synthetic-concurrent-first'),
-    service.createBooking(payload, 'synthetic-concurrent-second'),
-  ]);
-  assert.equal(second.id, first.id);
-  assert.equal(second.referenceCode, first.referenceCode);
-  assert.deepEqual((await repository.list()).map(booking => booking.id), [first.id]);
+  const deliveries = [];
+  const send = m.createNewBookingNotifier({
+    LVTP_N8N_BOOKING_WEBHOOK_URL: 'https://notifier.example.invalid/webhook/lvtp-new-booking',
+    LVTP_N8N_BOOKING_WEBHOOK_TOKEN: 'synthetic-token',
+  }, async (_url, request) => {
+    deliveries.push({ store: await readFile(f.filename, 'utf8'), body: JSON.parse(request.body) });
+    return new Response(null, { status: 204 });
+  });
+  const pending = [];
+  const notify = event => {
+    const delivery = send(event);
+    pending.push(delivery);
+    return delivery;
+  };
+  const service = m.createBookingFlowService(repository, undefined, notify);
+  const keys = ['synthetic-concurrent-first', 'synthetic-concurrent-second'];
+  const [first, alias, replay] = await Promise.all([...keys, keys[0]].map(key => service.createBooking(scheduled, key)));
+  await Promise.all(pending);
+  assert.equal(deliveries.length, 1);
+  const stored = JSON.parse(deliveries[0].store).bookings;
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].id, first.id);
+  assert.deepEqual([alias, replay], [stored[0], stored[0]]);
+  assert.deepEqual(deliveries[0].body, { referenceCode: first.referenceCode, scheduleAt: '2030-01-01T12:00:00.000Z' });
+
+  t.mock.method(Date, 'now', () => Date.parse(first.createdAt) + 121_000);
+  const restarted = load();
+  const recovered = restarted.createBookingFlowService(new restarted.FileBookingRepository(f.filename), undefined, notify);
+  for (const key of keys) assert.deepEqual(await recovered.createBooking(scheduled, key), stored[0]);
+  assert.deepEqual(await recovered.listBookings(), stored);
+  assert.equal(pending.length, 1);
+
+  const next = await recovered.createBooking(scheduled, 'synthetic-new-after-window');
+  await Promise.all(pending);
+  assert.notEqual(next.id, first.id);
+  assert.deepEqual(deliveries.map(({ body }) => body.referenceCode), [first.referenceCode, next.referenceCode]);
+});
+
+test('notification failure leaves the booking durable without delaying confirmation', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const delivery = Promise.withResolvers();
+  const notify = t.mock.fn(() => delivery.promise);
+  const service = m.createBookingFlowService(new m.FileBookingRepository(f.filename), undefined, notify);
+  const key = 'synthetic-notification-failure';
+  const booked = await service.createBooking(payload, key);
+  assert.equal(notify.mock.callCount(), 1);
+  delivery.reject(new Error('Synthetic delivery failure'));
+
+  const restarted = load();
+  const repository = new restarted.FileBookingRepository(f.filename);
+  const recovered = restarted.createBookingFlowService(repository, undefined, notify);
+  assert.deepEqual((await repository.list()).map(booking => booking.id), [booked.id]);
+  assert.deepEqual(await recovered.getPublicBookingStatus(booked.referenceCode), {
+    referenceCode: booked.referenceCode, status: 'pending',
+  });
+  assert.equal((await recovered.createBooking(payload, key)).id, booked.id);
+  assert.equal(notify.mock.callCount(), 1);
+});
+
+test('notification is skipped on storage failure and emitted after a successful retry', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const blocker = path.join(f.directory, 'blocked');
+  await writeFile(blocker, 'Synthetic obstruction');
+  const repository = new m.FileBookingRepository(path.join(blocker, 'bookings.json'));
+  const project = t.mock.fn();
+  const notify = t.mock.fn(async () => {});
+  const service = m.createBookingFlowService(repository, project, notify);
+  const key = 'synthetic-retry-after-storage-failure';
+  await assert.rejects(service.createBooking(payload, key), { code: 'ENOTDIR' });
+  assert.equal(project.mock.callCount(), 0);
+  assert.equal(notify.mock.callCount(), 0);
+
+  await rm(blocker);
+  const booked = await service.createBooking(payload, key);
+  assert.equal((await repository.list())[0].id, booked.id);
+  assert.equal(notify.mock.callCount(), 1);
 });
 
 test('active assignments reject a second driver and cancellation survives a fresh runtime', async t => {
@@ -229,17 +306,19 @@ test('projection failure after durable write still acknowledges the booking and 
   assert.equal(m.realtimeOrchestratorService.listBookings()[0].id, recovered.id);
 });
 
-test('failed persistence never projects or returns successful HTTP confirmation', async t => {
+test('failed persistence never projects, notifies or returns successful HTTP confirmation', async t => {
   const m = load(); let projected = false;
+  const notify = t.mock.fn(async () => {});
   const repository = {
     findByIdempotencyKey: async () => null,
     findRecentDuplicateFingerprint: async () => null,
-    create: async () => { throw new Error('Synthetic disk failure'); },
+    createWithResult: async () => { throw new Error('Synthetic disk failure'); },
     list: async () => [], update: async () => { throw new Error('unused'); },
   };
-  const api = await http(t, m, m.createBookingFlowService(repository, () => { projected = true; }));
+  const api = await http(t, m, m.createBookingFlowService(repository, () => { projected = true; }, notify));
   assert.equal((await api.create(payload, 'synthetic-disk-key')).status, 500);
   assert.equal(projected, false);
+  assert.equal(notify.mock.callCount(), 0);
   assert.equal(m.realtimeOrchestratorService.listBookings().length, 0);
 });
 
