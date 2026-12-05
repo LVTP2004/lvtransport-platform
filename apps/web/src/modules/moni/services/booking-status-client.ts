@@ -3,7 +3,7 @@ const STATES = new Set(['pending', 'assigned', 'accepted', 'en_route', 'arrived'
 /** Read only the existing public tracking contract; never infer driver/ETA/payment state. */
 export async function readBookingStatus(reference: string, apiBase: string, fetcher: typeof fetch = fetch) {
   const code = reference.trim().toUpperCase();
-  if (!/^(?:\d{5}|[A-Z0-9-]{6,100})$/.test(code)) throw new Error('Voer een geldige referentiecode in.');
+  if (!/^(?:[0-9]{5}|LV-[0-9A-Z]{1,16}-[0-9A-F]{6})$/.test(code)) throw new Error('Voer een geldige referentiecode in.');
   const base = apiBase.replace(/\/$/, '');
   const v1 = base.endsWith('/api/v1') ? base : base + '/api/v1';
   const unavailable = 'De aanvraagstatus kan nu niet worden bevestigd.';
