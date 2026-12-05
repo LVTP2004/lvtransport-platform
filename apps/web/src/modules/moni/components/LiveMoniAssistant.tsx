@@ -291,7 +291,10 @@ export function LiveMoniAssistant() {
           {statusOpen && (
             <form onSubmit={lookup} className="space-y-2 text-sm">
               <label className="block">Uw referentiecode
-                <input className="mt-1 block w-full rounded bg-zinc-800 p-2" required maxLength={100} value={reference} onChange={event => setReference(event.target.value)} />
+                <input className="mt-1 block w-full rounded bg-zinc-800 p-2" required maxLength={100} value={reference} disabled={busy} onChange={event => {
+                  setReference(event.target.value);
+                  setStatus('');
+                }} />
               </label>
               <button className="text-amber-300" disabled={busy} type="submit">{busy ? 'Controleren…' : 'Status controleren'}</button>
               {status && <p role="status">{status}</p>}
