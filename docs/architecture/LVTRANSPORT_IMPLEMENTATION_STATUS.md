@@ -957,3 +957,16 @@ referencia, incluidas las que todavía pueden responder.
 
 Verificados typecheck Web y las pruebas de cliente y accesibilidad,
 incluida la referencia confirmada en el asunto del correo de soporte.
+
+### Confirmación de posición en Drive · 05-12-2026
+
+Drive muestra la hora de recepción de la última posición que confirmó la
+API para la sesión GPS actual. Al iniciar, indica que espera la primera
+confirmación. Si falta la confirmación, conserva la sesión y espera una
+posición nueva. Un envío anterior que falla después de una respuesta más
+reciente no sustituye el estado mostrado.
+
+Pasaron 31 pruebas de interfaz y HTTP local, incluida la respuesta
+incompleta o de otra sesión y la llegada de respuestas fuera de orden.
+Verificados typecheck de Drive y compilación Web. Pendiente comprobar la
+sesión GPS con el rol de conductor en el Fossibot.

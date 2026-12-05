@@ -173,3 +173,59 @@ test('Tower disables assignment from a stale dispatch snapshot', () => {
   assert.match(stale, /Operational data could not be refreshed/);
   assert.match(stale, /<button type="button" disabled="">Reassign driver<\/button>/);
 });
+
+test('Drive only confirms GPS receipt for the active session and ignores an older failed send', async () => {
+  let onPosition;
+  const navigator = { geolocation: {
+    watchPosition(callback) { onPosition = callback; return 3; },
+    clearWatch() {},
+  } };
+  const notices = [];
+  const effects = [];
+  let stateIndex = 0;
+  const { DriverOperations } = loadOperations({
+    ...React,
+    useState(initial) {
+      const index = stateIndex++;
+      if (index === 0) return React.useState([arrived]);
+      if (index === 10) return React.useState({ bookingId: arrived.id, sessionId: 'session' });
+      if (index === 11) return [initial, notice => notices.push(notice)];
+      return React.useState(initial);
+    },
+    useEffect(effect) { effects.push(effect); },
+  }, navigator);
+  const requests = [];
+  const client = {
+    request(route, { body }) {
+      assert.equal(route, '/operations/bookings/ride/location');
+      if (body.sharing === false) return Promise.resolve({});
+      return new Promise((resolve, reject) => requests.push({ body, resolve, reject }));
+    },
+  };
+  renderToStaticMarkup(createElement(DriverOperations, { client }));
+  const stop = effects.at(-1)();
+  try {
+    const initialTime = Date.UTC(2026, 11, 5);
+    const position = offset => onPosition({
+      timestamp: initialTime + offset, coords: { latitude: 51.2, longitude: 4.4 },
+    });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    position(0);
+    requests[0].resolve({ sharing: true, sessionId: 'another-session' });
+    await settle();
+    assert.match(notices.at(-1), /Locatie kon niet worden bevestigd/);
+    position(9000);
+    position(18000);
+    requests[2].resolve({ sharing: true, sessionId: 'session', location: {
+      capturedAt: requests[2].body.position.capturedAt,
+      receivedAt: new Date(initialTime + 19000).toISOString(),
+    } });
+    await settle();
+    assert.match(notices.at(-1), /Laatste door de server bevestigde locatie/);
+    requests[1].reject(new Error('Older request failed'));
+    await settle();
+    assert.equal(notices.length, 2);
+  } finally {
+    stop();
+  }
+});
