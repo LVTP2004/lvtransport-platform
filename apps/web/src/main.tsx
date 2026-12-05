@@ -10,7 +10,7 @@ import './styles/index.css'
 
 import Home from './pages/PublicHome'
 import Booking from './pages/PublicBooking'
-import { registerServiceWorker } from './pwa'
+import { registerServiceWorker } from './service-worker-registration'
 
 // Keep authenticated operations and Firebase out of the initial public-page bundle.
 const RideAccess = React.lazy(() => import('./pages/RideAccess'))

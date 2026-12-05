@@ -39,15 +39,6 @@ export const createInstallPromptState = (): InstallPromptState => {
 
 export const getInstallPromptState = (): InstallPromptState => createInstallPromptState();
 
-export const registerServiceWorker = async () => {
-  if (!('serviceWorker' in navigator)) return;
-  const scope = import.meta.env.BASE_URL;
-  const registration = await navigator.serviceWorker.register(`${scope}service-worker.js`, { scope });
-  if (registration.waiting) {
-    registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-  }
-};
-
 declare global {
   interface BeforeInstallPromptEvent extends Event {
     readonly platforms: string[];
