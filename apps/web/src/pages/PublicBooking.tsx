@@ -1,5 +1,6 @@
 import { bookingStatusLabel } from '../modules/booking/BookingStatus'
 import { RideSupport } from '../modules/booking/RideSupport'
+import { bookingUnconfirmedMessage, confirmedBooking, createBookingRequestKeys, submitGuestBooking } from '../modules/booking/booking-request'
 import { FormEvent, lazy, Suspense, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type { CustomerConnection } from './CustomerAccount'
@@ -47,7 +48,7 @@ export default function Booking() {
   const [revision, setRevision] = useState(0)
   const [confirmedForm, setConfirmedForm] = useState('')
   const inFlight = useRef(false)
-  const requestIntent = useRef<{ payload: string; key: string; customerId: string | null } | null>(null)
+  const [requestKey] = useState(createBookingRequestKeys)
   const [submitting, setSubmitting] = useState(false)
   const [confirmation, setConfirmation] = useState('')
   const [trackingCode, setTrackingCode] = useState('')
@@ -80,35 +81,20 @@ export default function Booking() {
         customerTier: form.serviceType === 'business' ? 'business' : 'retail', notes: form.notes.trim(),
       }
       const intent = JSON.stringify(payload)
-      const customerId = connection?.userId ?? null
-      if (requestIntent.current?.payload === intent && requestIntent.current.customerId !== customerId) {
-        throw new Error('Meld u aan met hetzelfde account of stuur de aanvraag verder als dezelfde gast.')
-      }
-      if (!requestIntent.current || requestIntent.current.payload !== intent) {
-        requestIntent.current = { payload: intent, key: crypto.randomUUID(), customerId }
-      }
-      const key = requestIntent.current.key
-      let result: { booking?: { referenceCode: string; status: string }; message?: string; error?: string }
-      if (connection) {
-        result = await connection.client.request('/customer/bookings', { body: payload, key })
-      } else {
-        const response = await fetch(`${API_V1_BASE}/bookings`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-          body: JSON.stringify(payload),
-        })
-        result = await response.json()
-        if (!response.ok) throw new Error(result?.message || 'Boeking mislukt.')
-      }
-      if (!result?.booking?.referenceCode) throw new Error(result?.message || result?.error || 'Boeking mislukt.')
+      const key = requestKey(intent, connection?.userId ?? null)
+      const booking = connection
+        ? confirmedBooking(await connection.client.request('/customer/bookings', { body: payload, key }))
+        : await submitGuestBooking(API_V1_BASE, intent, key)
       setConfirmedForm(JSON.stringify(form))
       setRevision(value => value + 1)
 
-      const code = result.booking.referenceCode
+      const code = booking.referenceCode
       updateTrackingCode(code)
       setSupportReference(code)
-      setConfirmation(`Aanvraag ontvangen. Referentie: ${code}. Status: ${bookingStatusLabel(result.booking.status)}. We bevestigen de rit na controle van beschikbaarheid en prijs.`)
+      setConfirmation(`Aanvraag ontvangen. Referentie: ${code}. Status: ${bookingStatusLabel(booking.status)}. We bevestigen de rit na controle van beschikbaarheid en prijs.`)
     } catch (error) {
-      setConfirmation(error instanceof Error ? error.message : 'Boeking mislukt.')
+      const uncertain = error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')
+      setConfirmation(!uncertain && error instanceof Error ? error.message : bookingUnconfirmedMessage)
     } finally {
       inFlight.current = false
       setSubmitting(false)
@@ -184,7 +170,7 @@ export default function Booking() {
                 {submitting ? 'Verwerken...' : 'Maak ritaanvraag'}
               </button>
 
-              {confirmation && <p style={{ color: '#e5e7eb', marginTop: 8 }}>{confirmation}</p>}
+              <p role="status" style={{ color: '#e5e7eb', marginTop: 8 }}>{confirmation}</p>
             </div>
           </form>
 

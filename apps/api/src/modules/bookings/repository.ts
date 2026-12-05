@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createReferenceCode } from './reference-code.js';
 import { dirname, resolve } from 'node:path';
+import { DomainError } from '../../errors/domain-error.js';
 import type { BookingRecord } from './dto.js';
 import { createBookingDuplicateFingerprint } from './fingerprint.js';
 
@@ -149,7 +150,15 @@ export class FileBookingRepository implements BookingRepository {
         || (record.customerIdentityVerified === true && matched.customerId !== record.customerId))) {
       throw new Error('Booking identity scope conflict');
     }
-    if (existing) return { booking: existing, inserted: false };
+    if (existing) {
+      if (fingerprint !== createBookingDuplicateFingerprint(existing)
+        || existing.pickup.trim().toLowerCase() !== record.pickup.trim().toLowerCase()
+        || existing.destination.trim().toLowerCase() !== record.destination.trim().toLowerCase()
+        || existing.scheduleAt !== record.scheduleAt || existing.serviceType !== record.serviceType) {
+        throw new DomainError('BOOKING_REQUEST_CONFLICT', 'Deze aanvraagcode hoort bij een andere rit.', 409);
+      }
+      return { booking: existing, inserted: false };
+    }
 
     store.idempotencyIndex = { ...store.idempotencyIndex, [idempotencyKey]: matched?.id ?? record.id };
     if (matched) {

@@ -156,6 +156,28 @@ test('a deduplicated HTTP intake key still resolves to the same booking after re
   assert.deepEqual(notifications.map(event => event.referenceCode), [booked.referenceCode, newReference]);
 });
 
+test('a persisted intake key rejects a different trip after restart', async t => {
+  const f = await fixture(t);
+  const first = load();
+  const api = await http(t, first, first.createBookingFlowService(new first.FileBookingRepository(f.filename)));
+  const key = 'synthetic-reused-intake-key';
+  const original = await api.create(payload, key);
+  assert.equal(original.status, 201);
+  const confirmation = await original.json();
+
+  const restarted = load();
+  const repository = new restarted.FileBookingRepository(f.filename);
+  const recovered = await http(t, restarted, restarted.createBookingFlowService(repository));
+  const changedTrip = { ...payload, destination: 'Different synthetic destination' };
+  const conflict = await recovered.create(changedTrip, key);
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, 'BOOKING_REQUEST_CONFLICT');
+  assert.equal((await repository.list()).length, 1);
+  assert.deepEqual(await (await recovered.create(payload, key)).json(), confirmation);
+  assert.equal((await recovered.create(changedTrip, 'synthetic-new-intake-key')).status, 201);
+  assert.equal((await repository.list()).length, 2);
+});
+
 test('notification is sent once after atomic intake and stays silent on replay after restart', async t => {
   const f = await fixture(t);
   const m = load();

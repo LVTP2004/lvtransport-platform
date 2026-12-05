@@ -6,6 +6,7 @@ import type { RequestAuthContext } from '../../auth/models/request-auth-context.
 import { bookingFlowService } from '../../modules/bookings/service.js';
 import { validateCreateBookingPayload } from '../../modules/bookings/validation.js';
 import { BookingOperationError, createBookingOperations } from '../../modules/bookings/operations.js';
+import { isDomainError } from '../../errors/domain-error.js';
 
 export function createCustomerAccountRoutes(verify: IdentityVerifier, service: typeof bookingFlowService = bookingFlowService,
   operations = createBookingOperations(), verifyApplicant?: IdentityVerifier) {
@@ -52,7 +53,13 @@ export function createCustomerAccountRoutes(verify: IdentityVerifier, service: t
       const booking = await service.createBooking({ ...payload, customerId: uid, customerIdentityVerified: true }, storedKey);
       if (booking.customerIdentityVerified !== true || booking.customerId !== uid) throw new Error('Ownership conflict');
       res.status(201).json({ success: true, booking: { referenceCode: booking.referenceCode, status: booking.status } });
-    } catch { res.status(503).json({ success: false, code: 'BOOKING_NOT_CONFIRMED' }); }
+    } catch (error) {
+      if (isDomainError(error) && error.code === 'BOOKING_REQUEST_CONFLICT') {
+        res.status(409).json({ success: false, code: error.code, message: error.message });
+      } else {
+        res.status(503).json({ success: false, code: 'BOOKING_NOT_CONFIRMED' });
+      }
+    }
   });
   router.post('/bookings/:id/cancel', (req, res) => {
     const identity = (req as RequestAuthContext).auth!;
