@@ -982,3 +982,15 @@ actualización o el viaje termina.
 Se verificaron los typechecks de Web y Control Tower, la compilación Web
 y las pruebas HTTP y de interfaz. La prueba con reloj simulado verifica
 la retirada en el plazo exacto sin una respuesta nueva.
+
+### Ámbito del service worker en Recorrido · 05-12-2026
+
+La entrada Web importa el registro del service worker desde un módulo
+propio. La compilación de Recorrido seleccionaba la copia JavaScript
+anterior de `pwa`, que apuntaba a la raíz. El módulo ahora toma la ruta
+base de la compilación, tanto en Recorrido como en la Web pública.
+
+En Chrome a 390 px, Ride, Drive y Control Tower mostraron el entorno de
+prueba. El worker quedó activo bajo `/aceptacion-lv/recorrido/`. Sin red,
+Ride devolvió HTTP 503. Al restaurar la conexión volvió a abrir. La
+verificación aislada bloqueó el tráfico externo.
