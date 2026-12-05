@@ -851,3 +851,65 @@ de autenticación Firebase y lectura de reservas. La rama de entrega se
 prepara sobre el candidato integrado que contiene el `main` remoto
 `e66c905`. La revisión independiente del último push continúa siendo
 requisito de la rama protegida.
+
+### Apertura del portal sin conexión · 05-12-2026
+
+El arranque Web registra el service worker bajo el prefijo del build. Si
+una navegación falla por falta de conexión, el worker devuelve una página
+503 con instrucciones para reconectar y esperar la confirmación de una
+reserva. No conserva formularios, respuestas de la API ni estados de viaje.
+El worker raíz no actúa en Recorrido y elimina únicamente su caché antigua
+`lvtransport-v3`.
+
+Verificados typecheck, build y las pruebas de ámbito y navegación. Chrome
+a 390 px mostró el aviso offline y volvió al formulario al recuperar la
+red. La navegación a Recorrido no fue interceptada por el worker raíz.
+Este cambio local viene después de la PR #460 y no forma parte de ella.
+La aceptación física en Fossibot sigue pendiente.
+
+### Un viaje con la misma referencia hasta el recibo · 05-12-2026
+
+`apps/api/src/modules/payments/staging-checkout.test.ts` ejecuta, por HTTP
+en loopback, el alta autenticada, confirmación y aceptación de tarifa,
+asignación, recogida, finalización, seguimiento y captura de una sola
+reserva sintética. Al cerrar el servidor y abrir otro sobre los mismos
+archivos temporales, el pasajero conserva el recibo y Founder conserva
+la captura bajo la misma referencia. El proveedor simulado registró
+una sola captura. Pasaron 17 pruebas de Checkout y pagos y el typecheck
+de API. Prueba local posterior a la PR #460; la aceptación de dispositivo
+y del proveedor de prueba activo sigue pendiente.
+
+### Cancelación de pasajero con estado desactualizado · 05-12-2026
+
+Si falla una cancelación, `CustomerAccount.tsx` recarga el estado de la
+reserva. Solo muestra una cancelación confirmada si la API devuelve esa
+misma reserva cancelada con una versión posterior. Si ya fue asignada,
+explica en neerlandés que es necesario contactar con LVTransport. Si la
+lista está desactualizada por un error de carga, deshabilita la acción
+hasta verificar de nuevo el estado.
+
+`tests/operational-platform-http.test.mjs` reproduce la asignación entre
+la lectura inicial del pasajero y su intento de cancelar. Ambos intentos
+con versión anterior y actual son rechazados y el viaje sigue asignado.
+Pasaron 33 pruebas de operación y portal, typecheck y compilación Web.
+Cambios locales posteriores a la PR #460, pendientes de aceptación en
+la app instalada.
+
+Chrome a 390 px verificó también la recuperación de la interfaz con una
+identidad sintética. Tras perder la respuesta de cancelación, Ride hizo
+una sola solicitud de cancelación y comprobó el estado con una nueva
+lectura. Mostró el contacto de soporte con la referencia correcta cuando
+el viaje ya estaba asignado. Al recibir el estado cancelado de la API,
+mostró la confirmación y retiró el botón. El ensayo no conectó a Firebase.
+
+### Conflictos de despacho en Control Tower · 05-12-2026
+
+Control Tower vuelve a leer las reservas y la disponibilidad al terminar
+una operación, incluso si la API la rechaza. Si una asignación devuelve
+HTTP 409, borra la selección de esa reserva y conserva el mensaje del
+intento. Si falla la actualización, muestra que la vista puede estar
+desactualizada y deshabilita la asignación hasta que vuelva a cargar.
+
+Pasaron 30 pruebas de interfaz y HTTP local, incluida la protección del
+servidor contra asignaciones simultáneas y el bloqueo de la asignación
+en una vista desactualizada. Cambio local posterior a la PR #460.

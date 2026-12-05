@@ -160,3 +160,16 @@ test('Tower offers reassignment before acceptance and gates absence review on th
   assert.doesNotMatch(render(underReview, true), />Cancel booking<\/button>/);
   assert.doesNotMatch(render(underReview, false), /Confirm absence and cancel|Dismiss report/);
 });
+
+test('Tower disables assignment from a stale dispatch snapshot', () => {
+  const offered = { ...arrived, status: 'assigned' };
+  const drivers = [{ id: 'driver-two', name: 'Test driver', status: 'available', vehicleId: 'vehicle-two' }];
+  const states = ['reservations', [offered], false, [], drivers, [], null, { ride: 'driver-two' }];
+  const render = refreshError => renderWithState('BookingOperations', [
+    ...states, undefined, false, '', '', new Date('2026-11-16T12:00:00Z'), refreshError,
+  ]);
+  assert.match(render(false), /<button type="button">Reassign driver<\/button>/);
+  const stale = render(true);
+  assert.match(stale, /Operational data could not be refreshed/);
+  assert.match(stale, /<button type="button" disabled="">Reassign driver<\/button>/);
+});
