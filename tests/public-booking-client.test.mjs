@@ -15,12 +15,12 @@ const output = await build({ stdin: {
 const module = { exports: {} };
 new Function('require','module','exports',output.outputFiles[0].text)(require,module,module.exports);
 const { bookingUnconfirmedMessage, createBookingRequestKeys, readBookingStatus, submitGuestBooking } = module.exports;
-const reference = 'LV-SYNTHETIC-TEST';
+const reference = 'LV-SYNTHETIC-12AB34';
 const response = (body, status=200) => new Response(JSON.stringify(body), { status });
 
 test('Moni reads the actual matching reference/status without inventing driver, ETA or payment', async () => {
   let requested;
-  const status = await readBookingStatus('  lv-synthetic-test ', 'https://synthetic.invalid/api/v1/', async (url, options) => {
+  const status = await readBookingStatus('  lv-synthetic-12ab34 ', 'https://synthetic.invalid/api/v1/', async (url, options) => {
     requested = { url, options };
     return response({ success:true,booking:{referenceCode:reference,status:'in_progress',driver:'must-not-be-returned',eta:5} });
   });
@@ -44,7 +44,11 @@ test('unknown, mismatched and failed tracking is never reported as a confirmed b
     await assert.rejects(readBookingStatus(reference,'https://synthetic.invalid',async()=>response(body)));
   }
   await assert.rejects(readBookingStatus(reference,'https://synthetic.invalid',async()=>response({},404)));
-  await assert.rejects(readBookingStatus('../escape','https://synthetic.invalid',async()=>assert.fail('invalid reference must not fetch')));
+  for (const invalid of ['../escape', '123456', 'LV-SYNTHETIC-TEST', 'LV-TOOLONGGGGGGGGGGG-12AB34']) {
+    await assert.rejects(readBookingStatus(invalid, 'https://synthetic.invalid', async () => {
+      assert.fail('an invalid reference must not be sent to tracking');
+    }), { message: 'Voer een geldige referentiecode in.' });
+  }
 });
 
 test('tracking distinguishes an unknown reference from connection failures and malformed responses', async () => {

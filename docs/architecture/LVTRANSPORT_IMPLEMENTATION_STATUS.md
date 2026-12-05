@@ -994,3 +994,17 @@ En Chrome a 390 px, Ride, Drive y Control Tower mostraron el entorno de
 prueba. El worker quedó activo bajo `/aceptacion-lv/recorrido/`. Sin red,
 Ride devolvió HTTP 503. Al restaurar la conexión volvió a abrir. La
 verificación aislada bloqueó el tráfico externo.
+
+### Cotización y formato de seguimiento · 05-12-2026
+
+Los puntos públicos de consulta de mapas bajo `/api/v1/maps` y
+`/api/maps` devolvieron HTTP 404. La API respondió 200 en readiness.
+El cálculo interno actual usa valores por defecto cuando no se ha
+calculado un trayecto. La Web presenta el catálogo como ejemplo y la
+estimación de una ruta real sigue pendiente de una fuente de rutas y
+reglas tarifarias validadas por operaciones.
+
+El cliente de seguimiento ahora valida los mismos formatos que la API:
+cinco dígitos, incluidos ceros iniciales, o la referencia heredada
+`LV-[identificador]-[seis hexadecimales]`. Las pruebas verifican ambos
+formatos y que los códigos inválidos no generan una solicitud.
