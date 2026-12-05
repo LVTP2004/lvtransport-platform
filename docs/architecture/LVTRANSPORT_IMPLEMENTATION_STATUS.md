@@ -1008,3 +1008,19 @@ El cliente de seguimiento ahora valida los mismos formatos que la API:
 cinco dígitos, incluidos ceros iniciales, o la referencia heredada
 `LV-[identificador]-[seis hexadecimales]`. Las pruebas verifican ambos
 formatos y que los códigos inválidos no generan una solicitud.
+
+### Retorno de Stripe a Recorrido · 05-12-2026
+
+Checkout de prueba admite las rutas de aceptación de
+`/aceptacion-lv` y `/aceptacion-lv/recorrido` como destinos exactos
+de retorno. El acceso desde la red privada de ambos usa la misma
+comprobación de origen. Se conserva el acceso local de pruebas.
+La instalación activa conserva el destino raíz de aceptación hasta
+que se autorice la activación del paquete de Recorrido con su ruta.
+
+Con una API temporal y proveedor simulado, Chrome mostró la tarifa
+confirmada de 42,50 EUR, volvió al Ride de Recorrido, observó la
+autorización, completó el viaje y mostró un recibo por una sola captura.
+Control Tower mostró la liquidación correspondiente. Las pruebas
+también rechazaron destinos no autorizados y verificaron el retorno
+en éxito y cancelación. No se usó Stripe real en este ensayo.
