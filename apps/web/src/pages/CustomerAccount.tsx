@@ -2,7 +2,7 @@ import { BookingStatus } from '../modules/booking/BookingStatus';
 import { RideSupport } from '../modules/booking/RideSupport';
 import { bookingTimeZone } from '../modules/moni/services/booking-time';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createLVTransportFirebaseProvider, type VerifiedOperationsClient } from '@lvtransport/auth';
+import { createLVTransportFirebaseProvider, OperationsRequestError, type VerifiedOperationsClient } from '@lvtransport/auth';
 import { GoogleLoginBoundary } from '../../../admin/src/modules/auth/components/GoogleLoginBoundary';
 import { StagingCheckoutPayment } from './StagingCheckoutPayment';
 
@@ -27,6 +27,7 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
       const result = await client.request<{ bookings: Booking[] }>('/customer/bookings');
       if (mounted.current && attempt === sequence.current) {
         setBookings(result.bookings); setLoaded(true); setError('');
+        return result.bookings;
       }
     } catch {
       if (mounted.current && attempt === sequence.current) {
@@ -58,7 +59,21 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
       setCancellation({ message: `Aanvraag ${booking.referenceCode} is geannuleerd.`, confirmed: true });
       void refresh();
     } catch (cause) {
-      if (mounted.current) setCancellation({ message: cause instanceof Error ? cause.message : 'Annuleren mislukt.', confirmed: false });
+      if (!mounted.current) return;
+      const current = (await refresh())?.find(item => item.id === booking.id);
+      if (!mounted.current) return;
+      if (current?.status === 'cancelled' && current.version > booking.version) {
+        setCancellation({ message: `Aanvraag ${booking.referenceCode} is geannuleerd.`, confirmed: true });
+        return;
+      }
+      const needsSupport = cause instanceof OperationsRequestError && cause.code === 'CUSTOMER_CANCELLATION_REQUIRES_SUPPORT';
+      const assigned = current && ['assigned', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(current.status);
+      setCancellation({
+        message: needsSupport || assigned
+          ? `Rit ${booking.referenceCode} is al in behandeling. Neem contact op met LVTransport om de rit te annuleren.`
+          : 'Uw annulering kon niet worden bevestigd. Controleer de huidige status van uw rit.',
+        confirmed: false,
+      });
     } finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
   return <section className="space-y-3">
@@ -81,7 +96,7 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
       {!error && booking.location && <p>Door chauffeur gemelde positie ({new Date(booking.location.capturedAt).toLocaleTimeString('nl-BE', { timeZone: bookingTimeZone })}):
         {' '}{booking.location.lat.toFixed(5)}, {booking.location.lng.toFixed(5)}
       </p>}
-      {booking.status === 'pending' && <button disabled={busy} onClick={() => void cancel(booking)}>Annuleer aanvraag</button>}
+      {booking.status === 'pending' && <button disabled={busy || Boolean(error)} onClick={() => void cancel(booking)}>Annuleer aanvraag</button>}
       <RideSupport referenceCode={booking.referenceCode} />
       {checkoutEnabled && <StagingCheckoutPayment id={booking.id} client={client}
         showOnReturn={new URLSearchParams(window.location.search).get('checkout') === booking.id} />}

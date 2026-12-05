@@ -388,6 +388,27 @@ test('customers can cancel only their own verified pending booking, with durable
   assert.equal((await f.request(`/customer/bookings/${f.saved.id}/cancel`, 'customer-one', { expectedVersion: 1 }, 'synthetic-guest-cancel')).status, 403);
 });
 
+test('a stale customer cancellation reflects dispatch without cancelling the assigned trip', async t => {
+  const f = await setup(t);
+  await f.ready();
+  await f.request('/customer/bookings', 'customer-one', input, 'synthetic-assignment-cancel');
+  const [pending] = (await f.request('/customer/bookings', 'customer-one')).body.bookings;
+  const path = '/customer/bookings/' + pending.id + '/cancel';
+  const assignment = await f.request('/operations/bookings/' + pending.id + '/assignment',
+    'admin', { driverId: 'driver-one', expectedVersion: pending.version }, 'synthetic-assigned-before-cancel');
+  assert.equal(assignment.status, 200);
+  const stale = await f.request(path, 'customer-one', { expectedVersion: pending.version }, 'synthetic-stale-cancel');
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'VERSION_CONFLICT');
+  const [current] = (await f.request('/customer/bookings', 'customer-one')).body.bookings;
+  assert.equal(current.status, 'assigned');
+  assert.equal(current.referenceCode, pending.referenceCode);
+  const assigned = await f.request(path, 'customer-one', { expectedVersion: current.version }, 'synthetic-assigned-cancel');
+  assert.equal(assigned.status, 409);
+  assert.equal(assigned.body.code, 'CUSTOMER_CANCELLATION_REQUIRES_SUPPORT');
+  assert.equal((await f.request('/tracking/booking/' + pending.referenceCode)).body.booking.status, 'assigned');
+});
+
 test('health handlers respond over HTTP without falsely certifying providers as ready', async t => {
   const f = await setup(t);
   const live = await f.request('/health');

@@ -1,5 +1,3 @@
-const SW_URL = '/service-worker.js';
-
 export type InstallPromptState = {
   available: boolean;
   promptInstall: () => Promise<boolean>;
@@ -43,7 +41,8 @@ export const getInstallPromptState = (): InstallPromptState => createInstallProm
 
 export const registerServiceWorker = async () => {
   if (!('serviceWorker' in navigator)) return;
-  const registration = await navigator.serviceWorker.register(SW_URL, { scope: '/' });
+  const scope = import.meta.env.BASE_URL;
+  const registration = await navigator.serviceWorker.register(`${scope}service-worker.js`, { scope });
   if (registration.waiting) {
     registration.waiting.postMessage({ type: 'SKIP_WAITING' });
   }

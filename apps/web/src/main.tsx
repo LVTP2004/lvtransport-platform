@@ -10,6 +10,7 @@ import './styles/index.css'
 
 import Home from './pages/PublicHome'
 import Booking from './pages/PublicBooking'
+import { registerServiceWorker } from './pwa'
 
 // Keep authenticated operations and Firebase out of the initial public-page bundle.
 const RideAccess = React.lazy(() => import('./pages/RideAccess'))
@@ -43,3 +44,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>
 )
 
+if (import.meta.env.PROD) {
+  void registerServiceWorker().catch(() => {
+    // The online app remains usable when the browser blocks service workers.
+  })
+}

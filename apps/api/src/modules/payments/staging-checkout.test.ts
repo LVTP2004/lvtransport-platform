@@ -12,6 +12,9 @@ import express from 'express';
 import { createBookingOperations } from '../bookings/operations.js';
 import { createBookingOperationsRoutes } from '../../routes/v1/booking-operations.routes.js';
 import { FileBookingRepository } from '../bookings/repository.js';
+import { createBookingFlowService } from '../bookings/service.js';
+import { createCustomerAccountRoutes } from '../../routes/v1/customer-account.routes.js';
+import { createCustomerBookingRoutes } from '../../routes/v1/customer-booking.routes.js';
 import { createStagingCheckout } from './staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './staging-checkout-webhooks.js';
 import type { IdentityVerifier } from '../../auth/middleware/authenticate.js';
@@ -78,11 +81,16 @@ async function fixture(t: TestContext) {
   };
   function createApp(webhooks?: ReturnType<typeof createStagingCheckoutWebhooks>) {
     const app = express();
+    const repository = new FileBookingRepository(path);
+    const operations = createBookingOperations(repository, async id => ({ id, name: 'Synthetic driver' }));
+    const flow = createBookingFlowService(repository, () => {});
     if (webhooks) app.use(webhooks.router);
     app.use(express.json());
-    app.use(createStagingCheckout(new FileBookingRepository(path), checkoutDirectory, 'sk_test_fixture',
+    app.use(createStagingCheckout(repository, checkoutDirectory, 'sk_test_fixture',
       'http://localhost:43210', verifier, verifier, fakeStripe, webhooks, new Set(['finance'])));
-    app.use('/operations', createBookingOperationsRoutes(verifier, createBookingOperations(new FileBookingRepository(path)), true));
+    app.use(createCustomerBookingRoutes(flow));
+    app.use('/customer', createCustomerAccountRoutes(verifier, flow, operations));
+    app.use('/operations', createBookingOperationsRoutes(verifier, operations, true));
     return app;
   }
   async function start(webhooks?: ReturnType<typeof createStagingCheckoutWebhooks>) {
@@ -114,6 +122,63 @@ async function fixture(t: TestContext) {
 const customer = '/customer/staging-checkout/ride';
 const confirm = '/operations/staging-checkout/ride/confirm';
 const accepts = (expectedAmountMinor: number, expectedRevision: number) => ({ expectedAmountMinor, expectedRevision });
+
+test('one verified booking keeps its reference across dispatch, tracking, capture and a restart', async t => {
+  const f = await fixture(t);
+  let running = await f.start();
+  t.after(() => running.close());
+  const { call } = running;
+  const intake = await call('/customer/bookings', 'other', {
+    pickup: 'Antwerpen-Centraal', destination: 'Zaventem', scheduleAt: '2030-01-08T10:00:00.000Z',
+    customerName: 'Synthetic passenger', customerEmail: 'fixture@example.invalid', serviceType: 'airport',
+  }, 'synthetic-intake');
+  assert.equal(intake.status, 201);
+  const code = intake.body.booking.referenceCode;
+  const { bookings } = (await call('/customer/bookings', 'other')).body;
+  const [ride] = bookings;
+  assert.equal(ride.referenceCode, code);
+
+  const checkout = '/customer/staging-checkout/' + ride.id;
+  const quote = await call('/operations/staging-checkout/' + ride.id + '/confirm', 'admin', { amountMinor: 4250 });
+  assert.equal(quote.status, 200);
+  assert.equal((await call(checkout, 'customer')).status, 404);
+  assert.equal((await call(checkout, 'other', accepts(4250, quote.body.revision))).status, 200);
+  f.authorize(0);
+
+  const vehicle = await call('/operations/vehicles', 'admin', {
+    registration: 'SYN-123', name: 'Synthetic vehicle', fleetType: 'own',
+  });
+  assert.equal(vehicle.status, 200);
+  assert.equal((await call('/operations/drivers/me/presence', 'other-driver',
+    { availability: 'available', vehicleId: vehicle.body.vehicle.id })).status, 200);
+  const operations = '/operations/bookings/' + ride.id;
+  const assignment = await call(operations + '/assignment', 'admin',
+    { driverId: 'other-driver', expectedVersion: 1 }, 'synthetic-assign');
+  assert.equal(assignment.status, 200);
+  assert.equal(assignment.body.booking.referenceCode, code);
+
+  let version = assignment.body.booking.version;
+  for (const status of ['accepted', 'en_route', 'arrived', 'in_progress', 'completed']) {
+    const updated = await call(operations + '/status', 'other-driver',
+      { status, expectedVersion: version }, 'synthetic-trip-' + status);
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.booking.referenceCode, code);
+    version = updated.body.booking.version;
+  }
+  const tracking = await call('/tracking/booking/' + code, 'other');
+  assert.deepEqual(tracking.body.booking, { referenceCode: code, status: 'completed' });
+  const paid = await call(checkout, 'other');
+  assert.equal(paid.body.payment.status, 'captured');
+  assert.equal(paid.body.payment.amountMinor, 4250);
+  assert.equal(paid.body.payment.receipt, 'pi_1');
+  assert.equal(f.writes.filter(write => write.operation === 'capture').length, 1);
+  await running.close();
+  running = await f.start();
+  assert.deepEqual((await running.call(checkout, 'other')).body.payment, paid.body.payment);
+  const founder = await running.call('/operations/staging-checkout/finance', 'founder');
+  assert.equal(founder.body.payments.find((payment: { reference: string }) => payment.reference === code).capturedMinor, 4250);
+  assert.equal(f.writes.filter(write => write.operation === 'capture').length, 1);
+});
 
 // Exercise the real Express routes with temporary stores and no listening socket.
 function dispatch(app: ReturnType<typeof express>) {

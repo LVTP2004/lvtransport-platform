@@ -1,7 +1,7 @@
 import { FounderOperationsMap } from '../../../web/src/pages/FounderOperationsMap';
 import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from '../../../web/src/pages/StagingCheckoutPayment';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { VerifiedOperationsClient } from '@lvtransport/auth';
+import { OperationsRequestError, type VerifiedOperationsClient } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
 
 type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
@@ -151,32 +151,43 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
   const [error, setError] = useState('');
   const [vehicleFeedback, setVehicleFeedback] = useState('');
   const [updated, setUpdated] = useState<Date | null>(null);
+  const [refreshError, setRefreshError] = useState(false);
   const refresh = useCallback(async () => {
     const attempt = ++sequence.current;
-    const [b, d, v, a] = await Promise.all([
-      client.request<{ bookings: Booking[]; passengerAbsenceEnabled?: boolean }>('/operations/bookings'),
-      client.request<{ drivers: Driver[] }>('/operations/drivers'),
-      client.request<{ vehicles: Vehicle[] }>('/operations/vehicles'),
-      client.request<{ applications: Application[] }>('/operations/driver-applications'),
-    ]);
-    if (!mounted.current || attempt !== sequence.current) return;
-    setApplications(a.applications);
-    setPassengerAbsenceEnabled(b.passengerAbsenceEnabled === true);
-    setBookings(b.bookings); setDrivers(d.drivers); setVehicles(v.vehicles);
-    setUpdated(new Date()); setError('');
+    try {
+      const [b, d, v, a] = await Promise.all([
+        client.request<{ bookings: Booking[]; passengerAbsenceEnabled?: boolean }>('/operations/bookings'),
+        client.request<{ drivers: Driver[] }>('/operations/drivers'),
+        client.request<{ vehicles: Vehicle[] }>('/operations/vehicles'),
+        client.request<{ applications: Application[] }>('/operations/driver-applications'),
+      ]);
+      if (!mounted.current || attempt !== sequence.current) return;
+      setApplications(a.applications);
+      setPassengerAbsenceEnabled(b.passengerAbsenceEnabled === true);
+      setBookings(b.bookings); setDrivers(d.drivers); setVehicles(v.vehicles);
+      setUpdated(new Date()); setRefreshError(false);
+    } catch {
+      if (mounted.current && attempt === sequence.current) setRefreshError(true);
+    }
   }, [client]);
   useEffect(() => {
     mounted.current = true;
-    const update = () => { void refresh().catch(() => { if (mounted.current) setError('Operational data could not be refreshed. Previously loaded data may be out of date.'); }); };
-    update(); const timer = setInterval(update, 15000);
+    void refresh();
+    const timer = setInterval(refresh, 15000);
     return () => { mounted.current = false; clearInterval(timer); };
   }, [refresh]);
   async function run(work: () => Promise<unknown>) {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError('');
-    try { await work(); await refresh(); }
-    catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : 'Operation failed.'); }
-    finally { pending.current = false; if (mounted.current) setBusy(false); }
+    try {
+      await work();
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : 'Operation failed.');
+    } finally {
+      if (mounted.current) await refresh();
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
   }
   function registerVehicle(event: FormEvent) {
     event.preventDefault();
@@ -232,7 +243,11 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
           setAssignmentFeedback({ id: booking.id, text: `Assigned to ${driver.name}.` });
         }
       } catch (cause) {
-        if (mounted.current) setAssignmentFeedback({ id: booking.id, text: cause instanceof Error ? cause.message : 'Assignment failed.' });
+        if (!mounted.current) return;
+        if (cause instanceof OperationsRequestError && cause.status === 409) {
+          setSelection(current => ({ ...current, [booking.id]: '' }));
+        }
+        setAssignmentFeedback({ id: booking.id, text: cause instanceof Error ? cause.message : 'Assignment failed.' });
       }
     });
   }
@@ -246,7 +261,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     </nav>
     <div className="lv-operations-body">
     <header><h2 className="text-xl">Bookings and dispatch</h2><p>Last loaded: {updated?.toLocaleTimeString() ?? 'Not loaded'}</p>
-      <button disabled={busy} onClick={() => void run(refresh)}>Refresh</button></header>
+      <button disabled={busy} onClick={() => void refresh()}>Refresh</button></header>
     {section === 'drivers' && <section className="lv-operations-panel space-y-3">
       <h3>Driver applications</h3>
       {updated && applications.length === 0 && <p>No applications received.</p>}
@@ -278,6 +293,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       })}
     </section>}
     {error && <p role="alert">{error}</p>}
+    {refreshError && <p role="alert">Operational data could not be refreshed. Previously loaded data may be out of date.</p>}
     <dl className="lv-operations-metrics">
       <div><dt>Pending reservations</dt><dd>{updated ? bookings.filter(booking => booking.status === 'pending').length : '—'}</dd></div>
       <div><dt>Available drivers</dt><dd>{updated ? availableDrivers.length : '—'}</dd></div>
@@ -343,7 +359,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
               <option value="">Select available driver</option>
               {availableDrivers.map(driver => <option key={driver.id} value={driver.id}>{driver.name} · {vehicles.find(v => v.id === driver.vehicleId)?.registration}</option>)}
             </select>
-            <button type="button" disabled={busy || !availableDrivers.some(driver => driver.id === selection[booking.id])}
+            <button type="button" disabled={busy || refreshError || !availableDrivers.some(driver => driver.id === selection[booking.id])}
               onClick={() => assign(booking)}>{booking.assignment ? 'Reassign driver' : 'Assign driver'}</button>
           </div> : <p>No drivers are currently available for assignment.</p>
         )}
