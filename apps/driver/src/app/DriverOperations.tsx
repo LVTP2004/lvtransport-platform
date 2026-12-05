@@ -114,20 +114,27 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     gpsService.start(position => {
       if (!sharing) return;
       const attempt = ++update;
-      void client.request(`/operations/bookings/${gps.bookingId}/location`, { body: { sessionId: gps.sessionId, position } })
-        .then(() => {
+      void client.request<{ sharing: boolean; sessionId: string; location?: { capturedAt: string; receivedAt: string } }>(
+        `/operations/bookings/${gps.bookingId}/location`, { body: { sessionId: gps.sessionId, position } },
+      )
+        .then(acknowledgement => {
           if (!alive.current || !sharing || attempt < reported) return;
+          const capturedAt = Date.parse(acknowledgement.location?.capturedAt ?? '');
+          const receivedAt = Date.parse(acknowledgement.location?.receivedAt ?? '');
+          if (!acknowledgement.sharing || acknowledgement.sessionId !== gps.sessionId
+            || !Number.isFinite(receivedAt) || !(capturedAt >= Date.parse(position.capturedAt))) {
+            throw new OperationsRequestError('INVALID_API_RESPONSE', 200);
+          }
           reported = attempt;
-          setGpsNotice('');
+          setGpsNotice(`Laatste door de server bevestigde locatie: ${new Date(receivedAt).toLocaleTimeString('nl-BE')}.`);
         })
         .catch((cause: unknown) => {
-          if (!alive.current || !sharing) return;
+          if (!alive.current || !sharing || attempt < reported) return;
           const retryable = cause instanceof TypeError
             || (cause instanceof DOMException && cause.name === 'TimeoutError')
             || (cause instanceof OperationsRequestError && (
-              cause.code === 'STALE_LOCATION' || cause.status === 408 || cause.status === 429 || cause.status >= 500));
+              cause.code === 'STALE_LOCATION' || cause.code === 'INVALID_API_RESPONSE' || cause.status === 408 || cause.status === 429 || cause.status >= 500));
           if (retryable) {
-            if (attempt < reported) return;
             reported = attempt;
             setGpsNotice('Locatie kon niet worden bevestigd. Een nieuwe GPS-positie wordt opnieuw geprobeerd.');
             return;
@@ -192,7 +199,10 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
           await client.request(`/operations/bookings/${stopping.bookingId}/location`, { body: { sharing: false, sessionId: stopping.sessionId } }); }
         else {
           const result = await client.request<{ sessionId: string }>(`/operations/bookings/${activeBooking.id}/location`, { body: { sharing: true } });
-          if (alive.current) setGps({ bookingId: activeBooking.id, sessionId: result.sessionId });
+          if (alive.current) {
+            setGpsNotice('Wachten op de eerste door de server bevestigde GPS-positie.');
+            setGps({ bookingId: activeBooking.id, sessionId: result.sessionId });
+          }
         }
       })}>{gps ? 'Locatie delen stoppen' : 'Locatie delen starten'}</button>
     </section>}
