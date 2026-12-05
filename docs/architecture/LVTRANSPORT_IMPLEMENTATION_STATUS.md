@@ -970,3 +970,15 @@ Pasaron 31 pruebas de interfaz y HTTP local, incluida la respuesta
 incompleta o de otra sesión y la llegada de respuestas fuera de orden.
 Verificados typecheck de Drive y compilación Web. Pendiente comprobar la
 sesión GPS con el rol de conductor en el Fossibot.
+
+### Caducidad de la posición en Ride y Control Tower · 05-12-2026
+
+Ride y Control Tower ocultan la posición al llegar a los 120 segundos
+desde la captura o recepción, lo que suceda primero. La caducidad se
+aplica aunque la API deje de responder. El mapa y la fila de Control
+Tower usan el mismo filtro y retiran las coordenadas si falla la
+actualización o el viaje termina.
+
+Se verificaron los typechecks de Web y Control Tower, la compilación Web
+y las pruebas HTTP y de interfaz. La prueba con reloj simulado verifica
+la retirada en el plazo exacto sin una respuesta nueva.

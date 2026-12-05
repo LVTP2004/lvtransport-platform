@@ -16,6 +16,7 @@ const bundle = await build({
       export { DriverOperations } from './driver/src/app/DriverOperations';
       export { createDriverGpsService } from './driver/src/modules/tracking/services/driver-gps.service';
       export { BookingOperations } from './admin/src/app/BookingOperations';
+      export { useFreshBookingLocations } from './web/src/modules/booking/booking-location';
     `,
     resolveDir: fileURLToPath(apps),
   },
@@ -227,5 +228,58 @@ test('Drive only confirms GPS receipt for the active session and ignores an olde
     assert.equal(notices.length, 2);
   } finally {
     stop();
+  }
+});
+
+test('Tower suppresses coordinates in both the map and reservation row when locations are stale', () => {
+  const now = Date.now();
+  const stamp = age => new Date(now - age).toISOString();
+  const fresh = { lat: 51.2, lng: 4.4, receivedAt: stamp(5000), capturedAt: stamp(10000) };
+  const render = (point, refreshError = false, status = 'arrived') =>
+    renderWithState('BookingOperations', [
+      'reservations', [{ ...arrived, location: point, status }], false, [], [], [], null, {},
+      undefined, false, '', '', new Date(), refreshError,
+    ]);
+  const available = render(fresh);
+  assert.match(available, /1 fresh shared positions/);
+  assert.match(available, /Driver-reported location/);
+  for (const hidden of [
+    render({ ...fresh, capturedAt: stamp(121000) }),
+    render({ ...fresh, receivedAt: stamp(121000) }),
+    render(fresh, true),
+    render(fresh, false, 'completed'),
+  ]) {
+    assert.match(hidden, /No fresh shared positions/);
+    assert.doesNotMatch(hidden, /Driver-reported location|51\.20000/);
+  }
+});
+
+test('the shared location expires at the capture deadline without a new server response', t => {
+  const now = Date.UTC(2026, 11, 5);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  let effect;
+  let rendersRequested = 0;
+  const { useFreshBookingLocations } = loadOperations({
+    ...React,
+    useState() { return [0, update => { rendersRequested = update(rendersRequested); }]; },
+    useEffect(callback) { effect = callback; },
+  });
+  const point = {
+    lat: 51.2,
+    lng: 4.4,
+    capturedAt: new Date(now - 119000).toISOString(),
+    receivedAt: new Date(now).toISOString(),
+  };
+  const bookings = [{ ...arrived, location: point }];
+  assert.equal(useFreshBookingLocations(bookings, false).get(arrived.id), point);
+  const cleanup = effect();
+  try {
+    t.mock.timers.tick(999);
+    assert.equal(rendersRequested, 0);
+    t.mock.timers.tick(1);
+    assert.equal(rendersRequested, 1);
+    assert.equal(useFreshBookingLocations(bookings, false).has(arrived.id), false);
+  } finally {
+    cleanup();
   }
 });
