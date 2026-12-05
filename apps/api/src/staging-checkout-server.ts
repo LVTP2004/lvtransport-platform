@@ -13,7 +13,7 @@ import { FileBookingRepository } from './modules/bookings/repository.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
 import { notifyNewBookingViaN8n } from './modules/bookings/new-booking-notification.js';
 import { createBookingOperations } from './modules/bookings/operations.js';
-import { createStagingCheckout, isStagingCheckoutOrigin, STAGING_APP_RETURN_URL } from './modules/payments/staging-checkout.js';
+import { createStagingCheckout, isHostedStagingCheckoutOrigin, isStagingCheckoutOrigin } from './modules/payments/staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './modules/payments/staging-checkout-webhooks.js';
 import { configuredEmailCodeSender } from './notifications/email-code-smtp.js';
 import { createAuthSessionRoutes } from './routes/v1/auth-session.routes.js';
@@ -111,7 +111,7 @@ const operations = createBookingOperations(repository, async id => {
 const server = express();
 const browserOrigin = new URL(origin).origin;
 server.use((req, res, next) => {
-  if (origin === STAGING_APP_RETURN_URL && req.method === 'OPTIONS' && req.headers.origin === browserOrigin
+  if (isHostedStagingCheckoutOrigin(origin) && req.method === 'OPTIONS' && req.headers.origin === browserOrigin
       && req.headers['access-control-request-private-network'] === 'true') {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }

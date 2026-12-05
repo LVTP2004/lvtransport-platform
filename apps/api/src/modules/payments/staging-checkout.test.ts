@@ -15,11 +15,11 @@ import { FileBookingRepository } from '../bookings/repository.js';
 import { createBookingFlowService } from '../bookings/service.js';
 import { createCustomerAccountRoutes } from '../../routes/v1/customer-account.routes.js';
 import { createCustomerBookingRoutes } from '../../routes/v1/customer-booking.routes.js';
-import { createStagingCheckout } from './staging-checkout.js';
+import { createStagingCheckout, isStagingCheckoutOrigin } from './staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './staging-checkout-webhooks.js';
 import type { IdentityVerifier } from '../../auth/middleware/authenticate.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, origin = 'http://localhost:43210') {
   const root = await mkdtemp(join(tmpdir(), 'lvtp-checkout-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, 'bookings.json');
@@ -39,6 +39,7 @@ async function fixture(t: TestContext) {
   type Intent = { id: string; status: string; amount: number; currency: string; amount_capturable: number; amount_received: number };
   type Session = { id: string; amount_total: number; currency: string; status: string; url: string; payment_intent?: Intent };
   const sessions: Session[] = [];
+  const returnUrls: { success: string | null; cancel: string | null }[] = [];
   const writes: Array<{ operation: string; key: string | null }> = [];
   const providerCalls: string[] = [];
   const fakeStripe: typeof fetch = async (input, options) => {
@@ -54,7 +55,9 @@ async function fixture(t: TestContext) {
         payment_intent: fields.get('payment_intent'), currency: 'eur' });
     }
     if (action === 'sessions') {
-      const amount = Number((options?.body as URLSearchParams).get('line_items[0][price_data][unit_amount]'));
+      const fields = options?.body as URLSearchParams;
+      const amount = Number(fields.get('line_items[0][price_data][unit_amount]'));
+      returnUrls.push({ success: fields.get('success_url'), cancel: fields.get('cancel_url') });
       const id = 'cs_test_' + (sessions.length + 1);
       const created = { id, amount_total: amount, currency: 'eur', status: 'open', url: 'https://checkout.stripe.com/c/pay/' + id };
       sessions.push(created);
@@ -87,7 +90,7 @@ async function fixture(t: TestContext) {
     if (webhooks) app.use(webhooks.router);
     app.use(express.json());
     app.use(createStagingCheckout(repository, checkoutDirectory, 'sk_test_fixture',
-      'http://localhost:43210', verifier, verifier, fakeStripe, webhooks, new Set(['finance'])));
+      origin, verifier, verifier, fakeStripe, webhooks, new Set(['finance'])));
     app.use(createCustomerBookingRoutes(flow));
     app.use('/customer', createCustomerAccountRoutes(verifier, flow, operations));
     app.use('/operations', createBookingOperationsRoutes(verifier, operations, true));
@@ -112,7 +115,7 @@ async function fixture(t: TestContext) {
       },
     };
   }
-  return { checkoutDirectory, sessions, writes, providerCalls, start, createApp, setRide, authorize(index: number) {
+  return { checkoutDirectory, sessions, writes, providerCalls, returnUrls, start, createApp, setRide, authorize(index: number) {
     const session = sessions[index];
     session.status = 'complete';
     session.payment_intent = { id: 'pi_' + (index + 1), status: 'requires_capture', amount: session.amount_total, currency: 'eur',
@@ -122,6 +125,26 @@ async function fixture(t: TestContext) {
 const customer = '/customer/staging-checkout/ride';
 const confirm = '/operations/staging-checkout/ride/confirm';
 const accepts = (expectedAmountMinor: number, expectedRevision: number) => ({ expectedAmountMinor, expectedRevision });
+
+test('Stripe return destinations stay in the selected acceptance portal', async t => {
+  for (const origin of ['https://lvtransport.be/aceptacion-lv', 'https://lvtransport.be/aceptacion-lv/recorrido']) {
+    assert.equal(isStagingCheckoutOrigin(origin), true);
+    const f = await fixture(t, origin);
+    const running = await f.start();
+    try {
+      const confirmed = await running.call(confirm, 'admin', { amountMinor: 4250 });
+      assert.equal(confirmed.status, 200);
+      assert.equal((await running.call(customer, 'customer', accepts(4250, confirmed.body.revision))).status, 200);
+      assert.deepEqual(f.returnUrls, [{ success: origin + '/ride?checkout=ride', cancel: origin + '/ride?checkout=ride' }]);
+    } finally { await running.close(); }
+  }
+  for (const invalid of ['https://lvtransport.be', 'https://lvtransport.be/aceptacion-lv/recorrido/',
+    'https://lvtransport.be/aceptacion-lv/recorrido?next=/', 'https://lvtransport.be.attacker.invalid/aceptacion-lv/recorrido',
+    'http://192.168.1.10:43210']) {
+    assert.equal(isStagingCheckoutOrigin(invalid), false);
+  }
+  assert.equal(isStagingCheckoutOrigin('http://127.0.0.1:43210'), true);
+});
 
 test('one verified booking keeps its reference across dispatch, tracking, capture and a restart', async t => {
   const f = await fixture(t);

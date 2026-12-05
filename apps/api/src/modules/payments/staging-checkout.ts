@@ -37,9 +37,14 @@ function estimatedFare(ride: BookingRecord) {
 }
 
 export const STAGING_APP_RETURN_URL = 'https://lvtransport.be/aceptacion-lv';
+const RECORRIDO_APP_RETURN_URL = STAGING_APP_RETURN_URL + '/recorrido';
+
+export function isHostedStagingCheckoutOrigin(value: string): boolean {
+  return value === STAGING_APP_RETURN_URL || value === RECORRIDO_APP_RETURN_URL;
+}
 
 export function isStagingCheckoutOrigin(value: string): boolean {
-  return value === STAGING_APP_RETURN_URL || /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(value);
+  return isHostedStagingCheckoutOrigin(value) || /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(value);
 }
 
 export function createStagingCheckout(repository: FileBookingRepository, directory: string, key: string, origin: string,
