@@ -749,3 +749,105 @@ lvtransport.be en el Fossibot, con datos de prueba separados cuando
 corresponde. La vista de Stripe requiere el túnel de staging y el
 permiso de red local. El candidato pasó typecheck, build de API y
 build web. No incluye credenciales ni cambia dependencias o despliegue.
+
+### Seguimiento del pasajero cuando falla la actualización · 05-12-2026
+
+En el candidato integrado `edf7443`, `apps/web/src/pages/CustomerAccount.tsx`
+oculta la última ubicación del conductor cuando la consulta falla, marca los
+estados conservados como desactualizados y permite reintentar. Identifica el
+nombre del conductor y la matrícula por separado cuando el servidor los
+devuelve. Al cambiar la identidad verificada, React vuelve a iniciar la vista
+de reservas para evitar conservar datos de la cuenta anterior.
+
+Verificados el typecheck web, una compilación Vite en directorio temporal y
+28 pruebas de reservas, seguimiento, acceso y almacenamiento de staging.
+El cambio sigue en el candidato local. Queda probar en la app instalada del
+Fossibot la pérdida y recuperación de conexión durante un viaje asignado,
+así como el cambio de cuenta, antes de considerar aceptada esta mejora.
+
+### Caducidad de ubicaciones recibidas con retraso · 05-12-2026
+
+`apps/api/src/modules/bookings/operations.ts` aplica el límite existente de
+120 segundos también desde la captura en el dispositivo. Una muestra que
+llega tarde deja de estar visible al vencer su antigüedad real. La sesión de
+compartición sigue activa y admite una muestra nueva del conductor asignado.
+
+`tests/operational-platform-http.test.mjs` reproduce la incidencia con una
+muestra que llega con 110 segundos de antigüedad y verifica su desaparición
+y recuperación desde la cuenta del pasajero. La prueba falló antes del
+cambio. Después pasaron 35 pruebas HTTP de reservas y operación, además del
+typecheck de la API. Cambios locales, sin despliegue. Queda la aceptación
+del seguimiento con conexión intermitente en la app instalada.
+
+### Contacto de soporte desde la reserva · 05-12-2026
+
+`apps/web/src/modules/booking/RideSupport.tsx` reutiliza el teléfono y el
+correo públicos de LVTransport. Se muestra en el seguimiento público
+(`PublicBooking.tsx`) y en cada reserva de la cuenta (`CustomerAccount.tsx`).
+Una referencia de reserva devuelta por la API se añade al asunto del correo.
+Editar el código en seguimiento elimina la referencia anterior hasta que el
+servidor confirme la nueva. El enlace abre el cliente del pasajero y no incluye
+direcciones, coordenadas ni otros datos del viaje.
+
+`tests/portal-accessibility.test.mjs` verifica los enlaces públicos y el
+asunto con una referencia que conserva sus ceros iniciales. Pasaron 11 pruebas
+de accesibilidad, navegación y seguimiento, además del typecheck y la
+compilación web. Cambio local, sin envío de correos ni despliegue. Fossibot no
+apareció en ADB ni en mDNS, por lo que queda probar los enlaces en la app
+instalada con los manejadores de teléfono y correo del dispositivo.
+
+### Precio de ruta en la solicitud pública · 05-12-2026
+
+`PublicBooking.tsx` distingue el precio pendiente del viaje solicitado
+del importe publicado como ejemplo para un destino. El catálogo permanece
+igual. El formulario no afirma que la referencia se aplique a la dirección de
+salida seleccionada. No se modificaron el cálculo, la confirmación de tarifa
+ni los pagos.
+
+`tests/portal-accessibility.test.mjs` comprueba la distinción con una solicitud
+Gent–Zaventem y la referencia publicada de 80 EUR. Pasaron 11 pruebas de
+portales, navegación y MoniRide, además del typecheck y la compilación web.
+Queda pendiente una cotización previa basada en el recorrido real y validada
+por operaciones. El importe de ejemplo y los valores de distancia y duración
+por defecto del motor actual no prueban esa capacidad.
+
+### Recuperación del envío GPS en Drive · 05-12-2026
+
+`apps/driver/src/app/DriverOperations.tsx` mantiene la sesión de
+compartición autorizada ante fallos transitorios de red o de GPS y avisa
+hasta que se confirma una nueva posición. Una sesión rechazada o un permiso
+denegado detienen la compartición y requieren que el conductor vuelva a
+activarla. No se crea una sesión nueva de forma automática. El servicio
+`driver-gps.service.ts` reinicia su filtro de muestras al iniciar una
+observación. `tests/operations-accessibility.test.mjs` verifica los timeouts,
+la denegación de permiso y el primer punto al reiniciar.
+
+Pasaron 40 pruebas de operaciones, cliente y API, los typechecks de Driver
+y Web y la compilación web. Cambio local. Queda validar la recuperación
+con GPS y red reales en el dispositivo instalado.
+
+### Verificación conjunta del candidato local · 05-12-2026
+
+En el candidato integrado `edf7443` con los cambios locales, pasaron los
+typechecks de aplicaciones, las 116 pruebas JavaScript del directorio
+`tests/` y 17 pruebas TypeScript de Checkout, pagos simulados y ciclo de
+reserva. La ejecución de la suite completa requirió acceso a servidores
+temporales en loopback. Las pruebas verifican asignación y finalización,
+seguimiento persistente, aislamiento por roles, cancelación, caducidad de
+autorización y conciliación idempotente. Las escrituras de pago se simularon.
+
+GitHub mantiene #454 abierto en `ae83336d`, con `REVIEW_REQUIRED` y estado
+`BLOCKED`. Ese SHA es distinto del candidato local verificado. Fossibot no
+aparece en ADB. Persisten la aceptación de la app instalada, la verificación
+con el proveedor de prueba activo y la publicación autorizada del candidato.
+
+### Preparación de la entrega integrada · 05-12-2026
+
+El candidato de diciembre incluye la corrección de readiness que ya se
+ejecuta en producción. Los archivos Firebase, health, repositorio,
+`dependency-readiness.ts` y la prueba HTTP se recuperaron del parche
+verificado del despliegue anterior. La nueva entrega conserva las sondas
+de autenticación Firebase y lectura de reservas. La rama de entrega se
+prepara sobre el candidato integrado que contiene el `main` remoto
+`e66c905`. La revisión independiente del último push continúa siendo
+requisito de la rama protegida.

@@ -1,4 +1,5 @@
 import { bookingStatusLabel } from '../modules/booking/BookingStatus'
+import { RideSupport } from '../modules/booking/RideSupport'
 import { FormEvent, lazy, Suspense, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type { CustomerConnection } from './CustomerAccount'
@@ -51,6 +52,7 @@ export default function Booking() {
   const [confirmation, setConfirmation] = useState('')
   const [trackingCode, setTrackingCode] = useState('')
   const [trackingResult, setTrackingResult] = useState(trackingPrompt)
+  const [supportReference, setSupportReference] = useState<string>()
   const [trackingLoading, setTrackingLoading] = useState(false)
   const trackingAttempt = useRef(0)
 
@@ -58,6 +60,7 @@ export default function Booking() {
     trackingAttempt.current += 1
     setTrackingCode(code)
     setTrackingResult(trackingPrompt)
+    setSupportReference(undefined)
     setTrackingLoading(false)
   }
 
@@ -102,6 +105,7 @@ export default function Booking() {
 
       const code = result.booking.referenceCode
       updateTrackingCode(code)
+      setSupportReference(code)
       setConfirmation(`Aanvraag ontvangen. Referentie: ${code}. Status: ${bookingStatusLabel(result.booking.status)}. We bevestigen de rit na controle van beschikbaarheid en prijs.`)
     } catch (error) {
       setConfirmation(error instanceof Error ? error.message : 'Boeking mislukt.')
@@ -121,6 +125,7 @@ export default function Booking() {
       const ride = await readBookingStatus(trackingCode, API_V1_BASE)
       if (attempt === trackingAttempt.current) {
         setTrackingResult(`Rit ${ride.referenceCode}: ${bookingStatusLabel(ride.status)}`)
+        setSupportReference(ride.referenceCode)
       }
     } catch (error) {
       if (attempt === trackingAttempt.current) {
@@ -169,12 +174,11 @@ export default function Booking() {
 
               <section data-booking-price aria-label="Prijsindicatie" aria-live="polite"
                 style={{ border: '1px solid rgba(212,175,55,.25)', borderRadius: 14, padding: '12px 16px' }}>
-                {price ? <>
-                  <p>Gepubliceerde prijsindicatie voor {price.destination} <strong style={{ color: gold }}>{price.price}</strong></p>
-                  <p>We bevestigen de prijs voor uw vertrekadres en rittype na uw aanvraag.</p>
-                </> : <p>{destination
-                  ? 'We bevestigen de prijs na controle van uw route en rittype.'
-                  : 'Kies een bestemming om een gepubliceerde prijsindicatie te bekijken.'}</p>}
+                <p><strong>Prijs voor uw rit: nog te bevestigen.</strong></p>
+                <p>We controleren uw vertrekadres, bestemming en rittype na ontvangst van uw aanvraag.</p>
+                {price && <p>
+                  Gepubliceerde voorbeeldprijs voor {price.destination}: <strong style={{ color: gold }}>{price.price}</strong>.
+                </p>}
               </section>
               <button type="submit" disabled={submitting || confirmedForm === JSON.stringify(form)} style={{ border: 0, borderRadius: 16, padding: '15px 18px', background: gold, color: '#080808', fontWeight: 900, cursor: submitting ? 'wait' : 'pointer', opacity: submitting ? 0.7 : 1 }}>
                 {submitting ? 'Verwerken...' : 'Maak ritaanvraag'}
@@ -207,6 +211,7 @@ export default function Booking() {
           </div>
 
           <p role="status" style={{ color: '#a1a1aa', marginTop: 14 }}>{trackingResult}</p>
+          <RideSupport referenceCode={supportReference} />
         </div>
       </section>
       <Suspense fallback={<p role="status">Account laden…</p>}>

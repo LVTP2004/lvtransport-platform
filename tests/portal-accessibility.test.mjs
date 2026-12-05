@@ -18,6 +18,7 @@ const bundle = await build({
       export { default as PublicBooking } from './PublicBooking';
       export { default as RideAccess } from './RideAccess';
       export { default as DriverApplication } from './DriverApplication';
+      export { RideSupport } from '../modules/booking/RideSupport';
     `,
     resolveDir: fileURLToPath(new URL('src/pages/', web)),
   },
@@ -29,7 +30,7 @@ const module = { exports: {} };
 new Function('require', 'module', 'exports', 'window', bundle.outputFiles[0].text)(
   appRequire, module, module.exports, { location: { href: 'https://portal.example.invalid/' } },
 );
-const { PublicBooking, RideAccess, DriverApplication } = module.exports;
+const { PublicBooking, RideAccess, DriverApplication, RideSupport } = module.exports;
 
 function renderPage(Page, pathname) {
   return new Promise((resolve, reject) => {
@@ -86,6 +87,26 @@ test('public tracking has a named reference field and retains its button text', 
   assert.ok(tracking);
   assert.match(tracking, /<input\b[^>]*\saria-label="Ritcode"/);
   assert.match(tracking, /<button\b[^>]*\stype="button"[^>]*>Controleer status<\/button>/);
+  assert.match(tracking, /href="tel:\+32466487936"/);
+  assert.match(tracking, /href="mailto:info@lvtransport.be\?subject=Vraag%20over%20mijn%20rit"/);
+});
+
+test('ride support puts only the confirmed reference in the email subject', async () => {
+  const markup = await renderPage(() => createElement(RideSupport, { referenceCode: '00427' }), '/ride');
+  assert.match(markup, /href="mailto:info@lvtransport.be\?subject=Vraag%20over%20mijn%20rit%2000427"/);
+  assert.match(markup, /aria-label="E-mail LVTransport over rit 00427"/);
+});
+
+test('a destination price is presented as an example next to the unconfirmed trip price', async () => {
+  const markup = await renderPage(PublicBooking, {
+    pathname: '/booking',
+    state: { pickup: 'Gent', destination: 'Luchthaven Zaventem' },
+  });
+  const pricing = markup.match(/<section\b[^>]*\bdata-booking-price[\s\S]*?<\/section>/)?.[0];
+  assert.ok(pricing);
+  assert.match(pricing, /Prijs voor uw rit: nog te bevestigen/);
+  assert.match(pricing.replaceAll('<!-- -->', ''), /Gepubliceerde voorbeeldprijs voor Zaventem/);
+  assert.match(pricing, /€80/);
 });
 
 test('the standalone driver application still has a main and a page heading', async () => {

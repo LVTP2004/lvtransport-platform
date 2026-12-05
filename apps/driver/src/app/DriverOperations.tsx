@@ -41,6 +41,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
   const [error, setError] = useState('');
   const [loadedAt, setLoadedAt] = useState('');
   const [gps, setGps] = useState<{ bookingId: string; sessionId: string } | null>(null);
+  const [gpsNotice, setGpsNotice] = useState('');
   const gpsService = useMemo(() => createDriverGpsService({ minUpdateMs: 8000, minDistanceMeters: 25 }), []);
   const pending = useRef(false), alive = useRef(true), sequence = useRef(0);
   const refresh = useCallback(async () => {
@@ -108,11 +109,44 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     if (!gps) return;
     if (gps.bookingId !== activeBooking?.id) { setGps(null); return; }
     let sharing = true;
+    let update = 0;
+    let reported = 0;
     gpsService.start(position => {
       if (!sharing) return;
+      const attempt = ++update;
       void client.request(`/operations/bookings/${gps.bookingId}/location`, { body: { sessionId: gps.sessionId, position } })
-        .catch(() => { if (alive.current && sharing) { setGps(null); setError('Locatie kon niet worden bevestigd. Delen is gestopt.'); } });
-    }, message => { if (alive.current && sharing) { setGps(null); setError(message); } });
+        .then(() => {
+          if (!alive.current || !sharing || attempt < reported) return;
+          reported = attempt;
+          setGpsNotice('');
+        })
+        .catch((cause: unknown) => {
+          if (!alive.current || !sharing) return;
+          const retryable = cause instanceof TypeError
+            || (cause instanceof DOMException && cause.name === 'TimeoutError')
+            || (cause instanceof OperationsRequestError && (
+              cause.code === 'STALE_LOCATION' || cause.status === 408 || cause.status === 429 || cause.status >= 500));
+          if (retryable) {
+            if (attempt < reported) return;
+            reported = attempt;
+            setGpsNotice('Locatie kon niet worden bevestigd. Een nieuwe GPS-positie wordt opnieuw geprobeerd.');
+            return;
+          }
+          sharing = false;
+          gpsService.stop();
+          setGps(null);
+          setGpsNotice('Locatie delen is gestopt. Start opnieuw als u uw locatie wilt delen.');
+        });
+    }, (message, fatal) => {
+      if (!alive.current || !sharing) return;
+      reported = ++update;
+      setGpsNotice(message);
+      if (fatal) {
+        sharing = false;
+        gpsService.stop();
+        setGps(null);
+      }
+    });
     return () => {
       sharing = false; gpsService.stop();
       void client.request(`/operations/bookings/${gps.bookingId}/location`, { body: { sharing: false, sessionId: gps.sessionId } }).catch(() => {});
@@ -151,7 +185,9 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
     {loadedAt && !bookings.length && <p>Er zijn geen ritten aan uw account toegewezen.</p>}
     {activeBooking && <section className="rounded border border-amber-400/30 p-4">
       <p>Locatie delen met de administratie en de geverifieerde klant van deze rit.</p>
+      {gpsNotice && <p role="status">{gpsNotice}</p>}
       <button disabled={busy} onClick={() => void run(async () => {
+        setGpsNotice('');
         if (gps) { const stopping = gps; setGps(null); gpsService.stop();
           await client.request(`/operations/bookings/${stopping.bookingId}/location`, { body: { sharing: false, sessionId: stopping.sessionId } }); }
         else {

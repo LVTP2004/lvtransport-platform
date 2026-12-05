@@ -14,6 +14,7 @@ const bundle = await build({
   stdin: {
     contents: `
       export { DriverOperations } from './driver/src/app/DriverOperations';
+      export { createDriverGpsService } from './driver/src/modules/tracking/services/driver-gps.service';
       export { BookingOperations } from './admin/src/app/BookingOperations';
     `,
     resolveDir: fileURLToPath(apps),
@@ -23,14 +24,40 @@ const bundle = await build({
   define: { 'import.meta.env': '{}' },
 });
 
-function loadOperations(react) {
+function loadOperations(react, navigator) {
   const module = { exports: {} };
-  new Function('require', 'module', 'exports', 'window', bundle.outputFiles[0].text)(
+  new Function('require', 'module', 'exports', 'window', 'navigator', bundle.outputFiles[0].text)(
     name => name === 'react' ? react : appRequire(name), module, module.exports,
-    { location: { href: 'https://portal.example.invalid/' } },
+    { location: { href: 'https://portal.example.invalid/' } }, navigator,
   );
   return module.exports;
 }
+
+test('Drive keeps GPS timeouts recoverable and sends the first position of a new watch', () => {
+  let success, failure;
+  const cleared = [];
+  const navigator = { geolocation: {
+    watchPosition(onSuccess, onFailure) { success = onSuccess; failure = onFailure; return 3; },
+    clearWatch(id) { cleared.push(id); },
+  } };
+  const { createDriverGpsService } = loadOperations(React, navigator);
+  const gps = createDriverGpsService();
+  const sent = [], errors = [];
+  const start = () => gps.start(position => sent.push(position), (message, fatal) => errors.push(fatal));
+  const position = { timestamp: Date.UTC(2026, 11, 5), coords: { latitude: 51.2, longitude: 4.4 } };
+  start();
+  failure({ code: 3, PERMISSION_DENIED: 1 });
+  success(position);
+  success(position);
+  failure({ code: 1, PERMISSION_DENIED: 1 });
+  assert.deepEqual(errors, [false, true]);
+  assert.equal(sent.length, 1);
+  gps.stop();
+  start();
+  success(position);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(cleared, [3]);
+});
 
 const client = { request() { assert.fail('rendering fixtures must not make requests'); } };
 const tripStates = [

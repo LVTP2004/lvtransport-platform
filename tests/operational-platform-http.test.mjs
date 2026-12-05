@@ -422,6 +422,29 @@ test('GPS is opt-in, scoped to the assigned driver/customer and never exposed by
   assert.equal((await f.request(route,'driver-one',{sessionId,position})).status,409);
 });
 
+test('delayed GPS observations expire by capture time even with an active sharing session', async t => {
+  const f = await setup(t);
+  await f.ready();
+  await f.request('/customer/bookings', 'customer-one', input, 'synthetic-delayed-location');
+  const [booking] = (await f.request('/customer/bookings', 'customer-one')).body.bookings;
+  const route = `/operations/bookings/${booking.id}`;
+  const assignment = await f.request(route + '/assignment', 'admin',
+    { driverId: 'driver-one', expectedVersion: 1 }, 'synthetic-delayed-location-assignment');
+  assert.equal(assignment.status, 200);
+  const start = await f.request(route + '/location', 'driver-one', { sharing: true });
+  assert.equal(start.status, 200);
+  const { sessionId } = start.body;
+  const position = { lat: 51.2, lng: 4.4, capturedAt: '2026-11-15T11:58:10Z' };
+  assert.equal((await f.request(route + '/location', 'driver-one', { sessionId, position })).status, 200);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location.lat, 51.2);
+  f.advance(10_001);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location, null);
+  const fresh = { ...position, capturedAt: '2026-11-15T12:00:10Z' };
+  assert.equal((await f.request(route + '/location', 'driver-one', { sessionId, position: fresh })).status, 200);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location.capturedAt,
+    '2026-11-15T12:00:10.000Z');
+});
+
 test('stopping/restarting GPS invalidates old samples and delayed stop requests', async t => {
   const f = await setup(t); await f.ready();
   await f.request(`/operations/bookings/${f.saved.id}/assignment`, 'admin', {driverId:'driver-one',expectedVersion:1}, 'synthetic-gps-session');

@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createReferenceCode } from './reference-code.js';
 import { dirname, resolve } from 'node:path';
@@ -44,6 +45,19 @@ export type BookingStore = {
   operations?: Record<string, { digest: string; receipt: OperationReceipt }>;
 };
 
+const maxReadinessBytes = 16 * 1024 * 1024;
+
+function parseBookingStore(raw: string): BookingStore {
+  const parsed = JSON.parse(raw) as Partial<BookingStore>;
+  if (!parsed || !Array.isArray(parsed.bookings)) throw new Error('Invalid booking storage');
+  return {
+    ...parsed,
+    bookings: parsed.bookings,
+    idempotencyIndex: parsed.idempotencyIndex ?? {},
+    fingerprintIndex: parsed.fingerprintIndex ?? {},
+  };
+}
+
 export class FileBookingRepository implements BookingRepository {
   constructor(private readonly storageFile = resolve(process.cwd(), '.data', 'bookings.json')) {}
 
@@ -57,15 +71,34 @@ export class FileBookingRepository implements BookingRepository {
 
   private readStore(): BookingStore {
     this.ensureFile();
-    const raw = readFileSync(this.storageFile, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<BookingStore>;
-    if (!parsed || !Array.isArray(parsed.bookings)) throw new Error('Invalid booking storage');
-    return {
-      ...parsed,
-      bookings: parsed.bookings,
-      idempotencyIndex: parsed.idempotencyIndex ?? {},
-      fingerprintIndex: parsed.fingerprintIndex ?? {},
-    };
+    return parseBookingStore(readFileSync(this.storageFile, 'utf-8'));
+  }
+
+  /** Read an existing store without initializing it or testing writes. */
+  async probeReadability(): Promise<boolean> {
+    const file = await open(this.storageFile, constants.O_RDONLY | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!file) return false;
+    try {
+      // Check and read the same descriptor so a concurrent atomic replacement is safe.
+      const stats = await file.stat();
+      const { size } = stats;
+      if (!stats.isFile() || size > maxReadinessBytes) throw new Error('Booking storage cannot be probed');
+      const buffer = Buffer.alloc(size + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      if (offset !== size) throw new Error('Booking storage changed during read');
+      parseBookingStore(buffer.toString('utf8', 0, offset));
+      return true;
+    } finally {
+      await file.close();
+    }
   }
 
   private writeStore(store: BookingStore): void {

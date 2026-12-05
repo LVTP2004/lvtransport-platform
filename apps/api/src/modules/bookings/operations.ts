@@ -22,6 +22,7 @@ const isAdmin = (actor: VerifiedIdentity) => actor.status === 'active' && ['admi
 const isFounder = (actor: VerifiedIdentity) => actor.status === 'active' && actor.role === 'founder';
 const active = (booking: BookingRecord) => !TERMINAL_BOOKING_STATUSES.has(booking.lifecycle.state);
 export const DRIVER_PRESENCE_TTL_MS = 120_000;
+const MAX_LOCATION_AGE_MS = 120_000;
 
 /** Domain operations use the persisted public booking, not another booking Map. */
 export function createBookingOperations(
@@ -36,8 +37,12 @@ export function createBookingOperations(
     capturedAt: string; receivedAt: string; evidence: 'DEVICE_REPORTED' }>();
   function locationFor(booking: BookingRecord) {
     const location = locations.get(booking.id);
-    const age = location ? now().getTime() - Date.parse(location.receivedAt) : NaN;
-    if (!trackingSessions.has(booking.id) || !active(booking) || !Number.isFinite(age) || age < 0 || age > 120_000) {
+    const time = now().getTime();
+    const receivedAge = location ? time - Date.parse(location.receivedAt) : NaN;
+    const capturedAge = location ? time - Date.parse(location.capturedAt) : NaN;
+    if (!trackingSessions.has(booking.id) || !active(booking)
+      || !Number.isFinite(receivedAge) || receivedAge < 0 || receivedAge > MAX_LOCATION_AGE_MS
+      || !Number.isFinite(capturedAge) || capturedAge > MAX_LOCATION_AGE_MS) {
       locations.delete(booking.id); return null;
     }
     return location ?? null;
@@ -197,7 +202,7 @@ export function createBookingOperations(
       requireValue(position.accuracy === undefined || (typeof position.accuracy === 'number' && Number.isFinite(position.accuracy) && position.accuracy >= 0), 400, 'INVALID_LOCATION');
       const captured = typeof position.capturedAt === 'string' ? Date.parse(position.capturedAt) : NaN;
       const age = now().getTime() - captured;
-      requireValue(Number.isFinite(age) && age >= -30_000 && age <= 120_000, 409, 'STALE_LOCATION');
+      requireValue(Number.isFinite(age) && age >= -30_000 && age <= MAX_LOCATION_AGE_MS, 409, 'STALE_LOCATION');
       const previous = locations.get(bookingId);
       if (previous && Date.parse(previous.capturedAt) >= captured) return { sharing: true, sessionId: request.sessionId, location: previous, duplicate: true };
       const location = { lat: position.lat, lng: position.lng,
