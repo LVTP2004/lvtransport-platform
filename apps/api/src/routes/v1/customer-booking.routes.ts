@@ -4,6 +4,7 @@ import { parseApiJson } from './parse-api-json.js';
 import { publicRateLimit } from './public-rate-limit.js';
 import { bookingFlowService } from '../../modules/bookings/service.js';
 import { validateCreateBookingPayload } from '../../modules/bookings/validation.js';
+import { isDomainError } from '../../errors/domain-error.js';
 
 export function createCustomerBookingRoutes(service: typeof bookingFlowService = bookingFlowService) {
   const router = Router();
@@ -24,8 +25,12 @@ export function createCustomerBookingRoutes(service: typeof bookingFlowService =
     try {
       const booking = await service.createBooking(payload, idempotencyKey);
       res.status(201).json({ success: true, booking: { referenceCode: booking.referenceCode, status: booking.status } });
-    } catch {
-      res.status(500).json({ success: false, message: 'De aanvraag kon niet veilig worden opgeslagen.' });
+    } catch (error) {
+      if (isDomainError(error) && error.code === 'BOOKING_REQUEST_CONFLICT') {
+        res.status(409).json({ success: false, code: error.code, message: error.message });
+      } else {
+        res.status(500).json({ success: false, message: 'De aanvraag kon niet veilig worden opgeslagen.' });
+      }
     }
   });
 

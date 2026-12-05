@@ -373,6 +373,20 @@ test('customer ownership comes from verified UID; public claims/contact cannot c
   assert.equal(crossScope.body.booking, undefined);
 });
 
+test('a verified customer cannot use one request key to confirm a different trip', async t => {
+  const { request } = await setup(t);
+  const key = 'synthetic-customer-intake-key';
+  const original = await request('/customer/bookings', 'customer-one', input, key);
+  assert.equal(original.status, 201);
+  const changed = { ...input, destination: 'Different synthetic destination' };
+  const conflict = await request('/customer/bookings', 'customer-one', changed, key);
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.code, 'BOOKING_REQUEST_CONFLICT');
+  assert.equal((await request('/customer/bookings', 'customer-one')).body.bookings.length, 1);
+  const replay = await request('/customer/bookings', 'customer-one', input, key);
+  assert.deepEqual(replay.body, original.body);
+});
+
 test('customers can cancel only their own verified pending booking, with durable idempotency', async t => {
   const f = await setup(t);
   await f.request('/customer/bookings', 'customer-one', input, 'synthetic-customer-cancel');

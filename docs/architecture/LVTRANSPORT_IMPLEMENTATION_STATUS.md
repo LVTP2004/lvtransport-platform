@@ -851,3 +851,35 @@ de autenticación Firebase y lectura de reservas. La rama de entrega se
 prepara sobre el candidato integrado que contiene el `main` remoto
 `e66c905`. La revisión independiente del último push continúa siendo
 requisito de la rama protegida.
+
+### Reintento de reserva tras perder la respuesta · 05-12-2026
+
+`booking-request.ts` limita la espera del envío como invitado y conserva,
+durante la visita al formulario, la clave de idempotencia de cada solicitud
+normalizada. `PublicBooking.tsx` reutiliza esa clave al volver a los mismos
+datos, aunque el pasajero haya intentado enviar una edición intermedia.
+Un cambio de identidad no reutiliza la solicitud. La interfaz anuncia una
+confirmación solo si la API devuelve un éxito y una referencia válida.
+
+`tests/public-booking-client.test.mjs` verifica la pérdida de respuesta,
+el reintento con la misma clave, el rechazo al cambiar de cuenta y la
+distinción entre validación rechazada y resultado incierto. Pasaron 12
+pruebas, el typecheck y el build web. En Chrome a 390 px, con API simulada
+y tráfico externo bloqueado, se reprodujo el ciclo pérdida-edición-reintento
+y se obtuvo una sola reserva de prueba con la referencia original.
+Cambios locales, pendientes de integración y publicación.
+
+### Conflicto de clave durante un reintento · 05-12-2026
+
+El repositorio de reservas devuelve la referencia anterior cuando la clave
+se reutiliza para el mismo viaje, incluso después de reiniciar un proceso.
+Si esa clave se presenta para otro viaje, las rutas de alta pública y
+autenticada responden HTTP 409 con `BOOKING_REQUEST_CONFLICT` sin devolver
+la referencia anterior ni escribir otra reserva. La deduplicación entre
+claves distintas conserva la ventana existente. El repositorio de archivos
+sigue requiriendo un único proceso escritor; la prueba de reinicio no
+demuestra coordinación entre varios procesos escritores.
+
+Pasaron 42 pruebas HTTP y de cliente y los typechecks de API y Web.
+El caso de un destino distinto con la misma clave falló antes de la
+corrección, devolviendo HTTP 201. Cambio local, sin desplegar.
