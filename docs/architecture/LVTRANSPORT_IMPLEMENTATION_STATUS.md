@@ -945,3 +945,15 @@ demuestra coordinación entre varios procesos escritores.
 Pasaron 42 pruebas HTTP y de cliente y los typechecks de API y Web.
 El caso de un destino distinto con la misma clave falló antes de la
 corrección, devolviendo HTTP 201. Cambio local, sin desplegar.
+
+### Seguimiento ante pérdida de conexión · 05-12-2026
+
+El cliente compartido distingue entre una referencia desconocida y una
+consulta que no se pudo confirmar por desconexión, tiempo de espera o una
+respuesta inválida. El asistente Moni Ride bloquea la edición durante la
+consulta y retira el resultado anterior al editar la referencia. El
+formulario de reserva ya invalida las consultas pendientes al cambiar la
+referencia, incluidas las que todavía pueden responder.
+
+Verificados typecheck Web y las pruebas de cliente y accesibilidad,
+incluida la referencia confirmada en el asunto del correo de soporte.

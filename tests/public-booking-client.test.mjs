@@ -47,6 +47,20 @@ test('unknown, mismatched and failed tracking is never reported as a confirmed b
   await assert.rejects(readBookingStatus('../escape','https://synthetic.invalid',async()=>assert.fail('invalid reference must not fetch')));
 });
 
+test('tracking distinguishes an unknown reference from connection failures and malformed responses', async () => {
+  const api = 'https://synthetic.invalid';
+  const unavailable = { message: 'De aanvraagstatus kan nu niet worden bevestigd.' };
+  await assert.rejects(readBookingStatus(reference, api, async () => response({}, 404)),
+    { message: 'Aanvraag niet gevonden.' });
+  await assert.rejects(readBookingStatus(reference, api, async () => {
+    throw new TypeError('Failed to fetch');
+  }), unavailable);
+  await assert.rejects(readBookingStatus(reference, api, async () => {
+    throw new DOMException('The operation timed out', 'TimeoutError');
+  }), unavailable);
+  await assert.rejects(readBookingStatus(reference, api, async () => new Response('<html>')), unavailable);
+});
+
 test('a guest request with a lost response keeps its original key after another form attempt', async () => {
   const keys = createBookingRequestKeys(() => crypto.randomUUID());
   const payload = JSON.stringify({ pickup: 'Antwerpen-Centraal', destination: 'Zaventem' });
