@@ -24,6 +24,7 @@ export { createCustomerBookingRoutes } from ${src('apps/api/src/routes/v1/custom
 export { createBookingOperations } from ${src('apps/api/src/modules/bookings/operations.ts')};
 export { createCustomerAccountRoutes } from ${src('apps/api/src/routes/v1/customer-account.routes.ts')};
 export { createBookingOperationsRoutes } from ${src('apps/api/src/routes/v1/booking-operations.routes.ts')};
+export { createStagingCheckout } from ${src('apps/api/src/modules/payments/staging-checkout.ts')};
 ` }, bundle: true, write: false, platform: 'node', format: 'cjs', external: ['express', 'firebase-admin/app', 'firebase-admin/auth'] });
 function load() {
   const module = { exports: {} };
@@ -33,7 +34,7 @@ function load() {
 const input = { pickup: 'Synthetic pickup', destination: 'Synthetic destination',
   customerName: 'Synthetic customer', customerEmail: 'synthetic@example.invalid',
   scheduleAt: '2030-01-01T12:00:00Z', serviceType: 'standard' };
-async function setup(t) {
+async function setup(t, { stagingCheckout = false, passengerAbsenceEnabled = false } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'lvtp-platform-http-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const m = load();
@@ -44,13 +45,17 @@ async function setup(t) {
   const resolveDriver = async id => { if (!authorizedDrivers.has(id)) throw new Error('Synthetic revoked account'); return { id, name: id }; };
   const operations = m.createBookingOperations(repository, resolveDriver, () => clock);
   const app = express(); app.use(express.json());
-  app.use('/api/v1', m.createCustomerBookingRoutes(m.createBookingFlowService(repository)));
   const verify = async token => {
     const role = token === 'admin' || token === 'founder' ? token : token.startsWith('customer') ? 'customer' : authorizedDrivers.has(token) ? 'driver' : null;
     if (!role) throw new Error('Synthetic rejected token');
     return { userId: token, role, status: 'active' };
   };
-  app.use('/api/v1/operations', m.createBookingOperationsRoutes(verify, operations));
+  if (stagingCheckout) {
+    app.use('/api/v1', m.createStagingCheckout(repository, path.join(directory, 'checkout'), 'sk_test_fixture',
+      'http://localhost:43210', verify, verify, () => assert.fail('Fare reads must not call Stripe')));
+  }
+  app.use('/api/v1', m.createCustomerBookingRoutes(m.createBookingFlowService(repository)));
+  app.use('/api/v1/operations', m.createBookingOperationsRoutes(verify, operations, passengerAbsenceEnabled));
   app.use('/api/v1/health', m.healthRoutes);
   app.use('/api/v1/customer', m.createCustomerAccountRoutes(verify, m.createBookingFlowService(repository), operations));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -60,7 +65,8 @@ async function setup(t) {
     const headers = { ...(actor ? { Authorization: `Bearer ${actor}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(key ? { 'Idempotency-Key': key } : {}) };
     const response = await fetch(base + route, { method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}) });
-    return { status: response.status, headers: response.headers, body: await response.json() };
+    const json = response.headers.get('content-type')?.startsWith('application/json');
+    return { status: response.status, headers: response.headers, body: json ? await response.json() : await response.text() };
   }
   const bookingResponse = await request('/bookings', null, input, 'synthetic-public-key');
   assert.equal(bookingResponse.status, 201);
@@ -125,6 +131,152 @@ test('backend denies forged roles, another driver, invalid transitions and stale
   assert.equal((await request(`/operations/bookings/${saved.id}/status`, 'admin', { status: 'completed', expectedVersion: 2 }, 'synthetic-bypass')).status, 403);
   assert.equal((await request('/operations/bookings', 'admin')).headers.get('cache-control'), 'no-store');
 });
+
+test('Tower replaces a pending offer with an audited assignment and cannot replace an accepted trip', async t => {
+  const f = await setup(t);
+  const { request, saved } = f;
+  const previousVehicle = await f.ready('driver-one', 'SYN-1');
+  const replacementVehicle = await f.ready('driver-two', 'SYN-2');
+  const booking = `/operations/bookings/${saved.id}`;
+  const assign = (actor, driverId, expectedVersion, key) =>
+    request(booking + '/assignment', actor, { driverId, expectedVersion }, key);
+  assert.equal((await assign('admin', 'driver-one', 1, 'dispatch-first')).status, 200);
+  const locationPath = booking + '/location';
+  const { sessionId } = (await request(locationPath, 'driver-one', { sharing: true })).body;
+  const position = { lat: 51.2, lng: 4.4, capturedAt: '2026-11-15T12:00:00Z' };
+  assert.equal((await request(locationPath, 'driver-one', { sessionId, position })).status, 200);
+  assert.equal((await assign('driver-one', 'driver-two', 2, 'dispatch-unauthorized')).status, 403);
+  assert.equal((await assign('founder', 'driver-two', 2, 'dispatch-founder')).status, 403);
+  assert.equal((await assign('admin', 'driver-one', 2, 'dispatch-same-driver')).status, 409);
+  const stale = await assign('admin', 'driver-two', 1, 'dispatch-stale');
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'VERSION_CONFLICT');
+
+  const replace = () => assign('admin', 'driver-two', 2, 'dispatch-replace');
+  const replaced = await replace();
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.booking.status, 'assigned');
+  assert.equal(replaced.body.booking.version, 3);
+  assert.equal(replaced.body.booking.location, null);
+  const stored = JSON.parse(await readFile(f.file, 'utf8')).bookings[0];
+  assert.equal(stored.assignment.driverId, 'driver-two');
+  assert.equal(stored.assignment.vehicleId, replacementVehicle.id);
+  const { from, to, metadata } = stored.lifecycle.transitions.at(-1);
+  assert.deepEqual([from, to], ['assigned', 'assigned']);
+  assert.equal(metadata.actor_id, 'admin');
+  assert.equal(metadata.operation_id, replaced.body.operation.id);
+  assert.equal(metadata.previous_driver_id, 'driver-one');
+  assert.equal(metadata.previous_vehicle_id, previousVehicle.id);
+  assert.equal(metadata.driver_id, 'driver-two');
+  assert.equal(metadata.vehicle_id, replacementVehicle.id);
+  assert.deepEqual((await request('/operations/bookings', 'driver-one')).body.bookings, []);
+  assert.equal((await request('/operations/bookings', 'driver-two')).body.bookings[0].id, saved.id);
+  assert.equal((await request(locationPath, 'driver-one', { sessionId, position })).status, 403);
+  assert.equal((await request(locationPath, 'driver-two', { sessionId, position })).status, 409);
+
+  const replacementSession = (await request(locationPath, 'driver-two', { sharing: true })).body.sessionId;
+  assert.equal((await request(locationPath, 'driver-two', { sessionId: replacementSession, position })).status, 200);
+  const replay = await replace();
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.operation.id, replaced.body.operation.id);
+  assert.equal(replay.body.booking.version, 3);
+  assert.equal(replay.body.booking.location.lat, position.lat);
+  assert.equal((await request(booking + '/status', 'driver-one',
+    { status: 'accepted', expectedVersion: 3 }, 'dispatch-old-accept')).status, 403);
+  assert.equal((await request(booking + '/status', 'driver-two',
+    { status: 'accepted', expectedVersion: 3 }, 'dispatch-new-accept')).status, 200);
+
+  const active = await assign('admin', 'driver-one', 4, 'dispatch-active-replacement');
+  assert.equal(active.status, 409);
+  assert.equal(active.body.code, 'BOOKING_ALREADY_ASSIGNED');
+  const [accepted] = (await request('/operations/bookings', 'admin')).body.bookings;
+  assert.equal(accepted.version, 4);
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(accepted.assignment.driverId, 'driver-two');
+});
+
+test('passenger absence capability and routes are absent when staging enablement is off', async t => {
+  const { request, saved } = await setup(t);
+  for (const role of ['admin', 'driver-one']) {
+    const list = await request('/operations/bookings?passengerAbsenceEnabled=true', role);
+    assert.equal(list.status, 200);
+    assert.equal(Object.hasOwn(list.body, 'passengerAbsenceEnabled'), false);
+  }
+  const absence = `/operations/bookings/${saved.id}/passenger-absence`;
+  assert.equal((await request(absence, 'driver-one', { reason: 'Synthetic absence', expectedVersion: 1 }, 'absence-disabled')).status, 404);
+  assert.equal((await request(absence + '/review', 'admin', {
+    decision: 'confirmed', reason: 'Synthetic review', expectedVersion: 1,
+  }, 'absence-review-disabled')).status, 404);
+});
+
+for (const decision of ['confirmed', 'dismissed']) {
+  test(`Drive reports passenger absence and Tower resolves it as ${decision}`, async t => {
+    const f = await setup(t, { passengerAbsenceEnabled: true });
+    const { request, saved } = f;
+    await f.ready();
+    const booking = `/operations/bookings/${saved.id}`;
+    const absence = booking + '/passenger-absence';
+    for (const role of ['admin', 'driver-one']) {
+      const list = await request('/operations/bookings', role);
+      assert.equal(list.status, 200);
+      assert.equal(list.body.passengerAbsenceEnabled, true);
+    }
+    assert.equal((await request('/operations/bookings', 'customer-one')).status, 403);
+    assert.equal((await request(booking + '/assignment', 'admin',
+      { driverId: 'driver-one', expectedVersion: 1 }, 'absence-assign')).status, 200);
+    const report = { reason: 'Passenger did not arrive', expectedVersion: 2 };
+    const early = await request(absence, 'driver-one', report, 'absence-early');
+    assert.equal(early.status, 409);
+    assert.equal(early.body.code, 'ABSENCE_REPORT_UNAVAILABLE');
+    for (const status of ['accepted', 'en_route', 'arrived']) {
+      const result = await request(booking + '/status', 'driver-one',
+        { status, expectedVersion: report.expectedVersion }, 'absence-' + status);
+      assert.equal(result.status, 200);
+      report.expectedVersion = result.body.booking.version;
+    }
+    assert.equal((await request(absence, 'driver-two', report, 'absence-other')).status, 403);
+    assert.equal((await request(absence, 'admin', report, 'absence-admin')).status, 403);
+    const reported = await request(absence, 'driver-one', report, 'absence-report');
+    assert.equal(reported.status, 200);
+    assert.equal(reported.body.booking.status, 'arrived');
+    assert.equal(reported.body.booking.passengerAbsence.reportedBy, 'driver-one');
+    assert.equal(reported.body.booking.passengerAbsence.reason, report.reason);
+    assert.equal((await request(absence, 'driver-one', report, 'absence-report')).body.replayed, true);
+    const expectedVersion = reported.body.booking.version;
+    const start = () => request(booking + '/status', 'driver-one',
+      { status: 'in_progress', expectedVersion }, 'absence-start');
+    const blocked = await start();
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.code, 'ABSENCE_REVIEW_REQUIRED');
+    const cancelled = await request(booking + '/status', 'admin', { status: 'cancelled', expectedVersion }, 'absence-cancel');
+    assert.equal(cancelled.status, 409);
+    assert.equal(cancelled.body.code, 'ABSENCE_REVIEW_REQUIRED');
+    const body = { decision, reason: 'Reviewed dispatch evidence', expectedVersion };
+    const review = actor => request(absence + '/review', actor, body, 'absence-review');
+    assert.equal((await review('driver-one')).status, 403);
+    assert.equal((await review('founder')).status, 403);
+    const resolved = await review('admin');
+    assert.equal(resolved.status, 200);
+    assert.equal(resolved.body.booking.version, expectedVersion + 1);
+    const replay = await review('admin');
+    assert.equal(replay.body.replayed, true);
+    assert.equal(replay.body.operation.id, resolved.body.operation.id);
+    const restarted = f.m.createBookingOperations(new f.m.FileBookingRepository(f.file));
+    const [persisted] = restarted.listBookings({ userId: 'driver-one', role: 'driver', status: 'active' });
+    assert.deepEqual(persisted.passengerAbsence.resolution, {
+      decision, reason: body.reason, by: 'admin', at: '2026-11-15T12:00:00.000Z',
+    });
+    assert.equal(persisted.status, decision === 'confirmed' ? 'cancelled' : 'arrived');
+    const advanced = await request(booking + '/status', 'driver-one', {
+      status: 'in_progress', expectedVersion: persisted.version,
+    }, 'absence-resume');
+    assert.equal(advanced.status, decision === 'confirmed' ? 409 : 200);
+    if (decision === 'confirmed') {
+      assert.equal(advanced.body.code, 'TERMINAL_BOOKING');
+      assert.equal(persisted.transitions.at(-1).metadata.operation_id, resolved.body.operation.id);
+    }
+  });
+}
 
 test('Founder can inspect operations with no booking contact details or mutation rights', async t => {
   const f = await setup(t);
@@ -270,6 +422,29 @@ test('GPS is opt-in, scoped to the assigned driver/customer and never exposed by
   assert.equal((await f.request(route,'driver-one',{sessionId,position})).status,409);
 });
 
+test('delayed GPS observations expire by capture time even with an active sharing session', async t => {
+  const f = await setup(t);
+  await f.ready();
+  await f.request('/customer/bookings', 'customer-one', input, 'synthetic-delayed-location');
+  const [booking] = (await f.request('/customer/bookings', 'customer-one')).body.bookings;
+  const route = `/operations/bookings/${booking.id}`;
+  const assignment = await f.request(route + '/assignment', 'admin',
+    { driverId: 'driver-one', expectedVersion: 1 }, 'synthetic-delayed-location-assignment');
+  assert.equal(assignment.status, 200);
+  const start = await f.request(route + '/location', 'driver-one', { sharing: true });
+  assert.equal(start.status, 200);
+  const { sessionId } = start.body;
+  const position = { lat: 51.2, lng: 4.4, capturedAt: '2026-11-15T11:58:10Z' };
+  assert.equal((await f.request(route + '/location', 'driver-one', { sessionId, position })).status, 200);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location.lat, 51.2);
+  f.advance(10_001);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location, null);
+  const fresh = { ...position, capturedAt: '2026-11-15T12:00:10Z' };
+  assert.equal((await f.request(route + '/location', 'driver-one', { sessionId, position: fresh })).status, 200);
+  assert.equal((await f.request('/customer/bookings', 'customer-one')).body.bookings[0].location.capturedAt,
+    '2026-11-15T12:00:10.000Z');
+});
+
 test('stopping/restarting GPS invalidates old samples and delayed stop requests', async t => {
   const f = await setup(t); await f.ready();
   await f.request(`/operations/bookings/${f.saved.id}/assignment`, 'admin', {driverId:'driver-one',expectedVersion:1}, 'synthetic-gps-session');
@@ -388,6 +563,33 @@ test('Ride does not grant operational identities customer booking access', async
       { expectedVersion: 1 }, 'synthetic-cancel-denied')).status, 403);
   }
   assert.equal((await f.request('/customer/bookings', 'customer-one')).status, 200);
+});
+
+test('a real persisted booking estimate is visible to Ride, Tower and Founder before payment confirmation', async t => {
+  const { request, file, saved } = await setup(t, { stagingCheckout: true });
+  const intake = await request('/customer/bookings', 'customer-one', input, 'synthetic-fare-intake');
+  assert.equal(intake.status, 201);
+  const { bookings } = JSON.parse(await readFile(file, 'utf8'));
+  const booking = bookings.find(item => item.referenceCode === intake.body.booking.referenceCode);
+  const { fareTotal, breakdown: { base, distanceCharge, durationCharge } } = booking.fareQuote;
+  const estimatedFare = { total: fareTotal, components: { base, distanceCharge, durationCharge } };
+
+  const ridePath = `/customer/staging-checkout/${booking.id}?view=fare`;
+  const towerPath = `/operations/staging-checkout/${booking.id}/confirm`;
+  const founderPath = '/operations/staging-checkout/finance';
+  const ride = await request(ridePath, 'customer-one');
+  assert.equal(ride.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(ride.body.estimatedFare, estimatedFare);
+  assert.equal((await request(ridePath, 'customer-two')).status, 404);
+  assert.equal((await request(`/customer/staging-checkout/${saved.id}?view=fare`, 'customer-one')).status, 404);
+  assert.deepEqual((await request(towerPath, 'admin')).body,
+    { success: true, estimatedFare, confirmedFare: null, settlement: null });
+  assert.equal((await request(towerPath, 'driver-one')).status, 403);
+  const founder = await request(founderPath, 'founder');
+  assert.deepEqual(founder.body.fares.find(fare => fare.id === booking.id),
+    { id: booking.id, reference: booking.referenceCode, estimatedFare, confirmedFare: null });
+  assert.deepEqual(founder.body.payments, []);
+  assert.equal((await request(founderPath, 'admin')).status, 403);
 });
 
 

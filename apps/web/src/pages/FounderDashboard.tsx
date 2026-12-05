@@ -1,4 +1,7 @@
+import { Link } from 'react-router-dom';
+import { EmailCodeForm, type EmailCodeSignIn } from '../../../admin/src/modules/auth/components/EmailCodeForm';
 import { FounderOperationsMap } from './FounderOperationsMap';
+import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from './StagingCheckoutPayment';
 import { EmailLinkForm, type EmailSignIn } from '../../../admin/src/modules/auth/components/EmailLinkForm';
 import { useEffect, useRef, useState } from 'react';
 import { createLVTransportFirebaseProvider, OperationsRequestError, VerifiedOperationsClient, type VerifiedPortalIdentity } from '@lvtransport/auth';
@@ -18,6 +21,7 @@ const navigation = [
 ] as const;
 const closed = new Set(['completed', 'cancelled', 'failed']);
 const formatTime = (value: string | number) => new Date(value).toLocaleString('nl-BE', { dateStyle: 'short', timeStyle: 'short' });
+const tripIntervalTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeStyle: 'short' });
 
 export function completedInPeriod(bookings: Booking[], days: number, now: number) {
   return bookings.filter(booking => booking.status === 'completed' && booking.transitions.some(event => {
@@ -41,9 +45,66 @@ function Panel({ title, eyebrow, children, className = '' }: { title: string; ey
   return <section className={`fd-panel ${className}`}><header className="fd-panel-heading"><h2>{title}</h2>{eyebrow && <span>{eyebrow}</span>}</header>{children}</section>;
 }
 
+export function FounderTripChart({ bookings, days, clock }: { bookings: Booking[]; days: number; clock: number }) {
+  const bucketCount = Math.min(days, 14);
+  const bucketWidth = days * 86400000 / bucketCount;
+  const tripCounts = Array<number>(bucketCount).fill(0);
+  for (const booking of bookings) {
+    if (booking.status !== 'completed') continue;
+    const completed = booking.transitions.find(event => event.to === 'completed');
+    const age = clock - Date.parse(completed?.occurredAt ?? '');
+    if (age >= 0 && age <= days * 86400000) {
+      tripCounts[Math.max(0, bucketCount - 1 - Math.floor(age / bucketWidth))]++;
+    }
+  }
+  const tripPeak = Math.max(1, ...tripCounts);
+
+  return <ol className="fd-trip-chart" role="list" aria-label="Completed trips by time interval">
+    {tripCounts.map((count, index) => {
+      const end = new Date(clock - (bucketCount - 1 - index) * bucketWidth);
+      return <li key={index} className="fd-trip-bar">
+        <span aria-hidden="true">{count}</span>
+        <div aria-hidden="true" style={{ height: `${count / tripPeak * 100}%` }} />
+        <span className="sr-only">
+          {count} {count === 1 ? 'trip' : 'trips'} in the interval ending <time dateTime={end.toISOString()}>{tripIntervalTime.format(end)}</time>
+        </span>
+      </li>;
+    })}
+  </ol>;
+}
+
+type FinanceTotals = { capturedMinor: number; refundedMinor: number; netMinor: number };
+type BookingFare = { id: string; reference: string; estimatedFare: EstimatedFare | null; confirmedFare: ConfirmedFare | null };
+type FinanceSnapshot = { currency: 'EUR'; totals: FinanceTotals;
+  fares?: BookingFare[];
+  externalSettlementBasis?: { driverId: string; driverName: string | null; netMinor: number; unresolvedRefundMinor: number;
+    rides: (FinanceTotals & { reference: string; unresolvedRefundMinor: number })[] }[];
+  payments: (FinanceTotals & { reference: string; receipt: string; observedAt: string;
+    completedAt: string | null; fleetType: 'own' | 'external' | null;
+    invoiceRequest: { legalName: string; registration: string; address: string; country: string; requestedAt: string } | null;
+    refunds: { reference: string; amountMinor: number; observedAt: string }[] })[] };
+const financeEnv = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
+const stagingFinance = financeEnv?.MODE === 'staging' && financeEnv.VITE_LVTP_STAGING_CHECKOUT === 'true';
+const euro = new Intl.NumberFormat('en-BE', { style: 'currency', currency: 'EUR' });
+
+export function FounderBookingFares({ fares }: { fares?: BookingFare[] }) {
+  return <Panel title="Booking fares">
+    {!fares ? <Unavailable text="Booking fare data is unavailable." />
+      : !fares.length ? <Unavailable text="No booking fares recorded." />
+      : <ul className="fd-feed">{fares.map(fare => <li key={fare.id}>
+        <details>
+          <summary>{fare.reference}</summary>
+          {fare.estimatedFare && <EstimatedFareBreakdown fare={fare.estimatedFare} language="en" />}
+          {fare.confirmedFare && <p>Confirmed test fare · {euro.format(fare.confirmedFare.amountMinor / 100)} · Payment revision {fare.confirmedFare.revision}</p>}
+        </details>
+      </li>)}</ul>}
+  </Panel>;
+}
+
 export default function FounderDashboard() {
   const [section, setSection] = useState('overview'), [menuOpen, setMenuOpen] = useState(false), [days, setDays] = useState(30);
   const [identity, setIdentity] = useState<VerifiedPortalIdentity | null>(null), [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [finance, setFinance] = useState<FinanceSnapshot | null>(null);
   const [error, setError] = useState(''), [busy, setBusy] = useState(true), [refreshing, setRefreshing] = useState(false);
   const [clock, setClock] = useState(Date.now), [health, setHealth] = useState<{ checked: number; ok: boolean } | null>(null);
   const client = useRef<VerifiedOperationsClient | null>(null), mounted = useRef(true), pending = useRef(false), generation = useRef(0);
@@ -53,14 +114,17 @@ export default function FounderDashboard() {
     if (pending.current) return;
     pending.current = true; if (mounted.current) setRefreshing(true);
     try {
-      const [b, d, v] = await Promise.all([
+      const [b, d, v, payments] = await Promise.all([
         activeClient.request<{ bookings: Booking[] }>('/operations/bookings'),
         activeClient.request<{ drivers: Driver[] }>('/operations/drivers'),
         activeClient.request<{ vehicles: Vehicle[] }>('/operations/vehicles'),
+        stagingFinance ? activeClient.request<FinanceSnapshot>('/operations/staging-checkout/finance').catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (![b.bookings, d.drivers, v.vehicles].every(Array.isArray)) throw new Error('Unexpected operational response.');
       if (mounted.current && generation.current === epoch && client.current === activeClient) {
-        setSnapshot({ bookings: b.bookings, drivers: d.drivers, vehicles: v.vehicles, at: Date.now() }); setError('');
+        setSnapshot({ bookings: b.bookings, drivers: d.drivers, vehicles: v.vehicles, at: Date.now() });
+        setFinance(payments); setError('');
       }
     } catch {
       if (mounted.current && generation.current === epoch) setError('Operational data could not be refreshed. Previous observations may be out of date.');
@@ -84,7 +148,7 @@ export default function FounderDashboard() {
       void previous?.disconnect(false).catch(() => {});
     };
   }, []);
-  async function authenticate(mode: 'restore' | 'interactive', emailSignIn?: EmailSignIn, remember = false) {
+  async function authenticate(mode: 'restore' | 'interactive', emailSignIn?: EmailSignIn, remember = false, emailCode?: EmailCodeSignIn) {
     setBusy(true);
     setError('');
     const epoch = ++generation.current;
@@ -98,13 +162,13 @@ export default function FounderDashboard() {
         generation.current++;
         client.current = null;
         setIdentity(null);
-        setSnapshot(null);
+        setSnapshot(null); setFinance(null);
         setBusy(false);
         setError('Session no longer authorized. Sign in again.');
       });
       const verified = mode === 'restore'
         ? await connection.verifySession()
-        : await connection.connect(emailSignIn, remember);
+        : emailCode ? await connection.connectWithEmailCode(emailCode, remember) : await connection.connect(emailSignIn, remember);
       if (!current()) {
         await connection.disconnect(false);
         return;
@@ -123,7 +187,7 @@ export default function FounderDashboard() {
   }
   async function logout() {
     generation.current++; const previous = client.current; client.current = null;
-    setIdentity(null); setSnapshot(null); setHealth(null); setError('');
+    setIdentity(null); setSnapshot(null); setFinance(null); setHealth(null); setError('');
     await previous?.disconnect().catch(() => { if (mounted.current) setError('Local view closed; remote sign-out could not be confirmed.'); });
   }
   async function checkHealth() {
@@ -141,22 +205,32 @@ export default function FounderDashboard() {
   const transitions = snapshot?.bookings.flatMap(booking => booking.transitions.map(event => ({ ...event, booking: booking.referenceCode })))
     .filter(event => Number.isFinite(Date.parse(event.occurredAt))).sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt)) ?? [];
   const attention = snapshot?.bookings.filter(booking => booking.status === 'pending' || booking.status === 'failed') ?? [];
-  const bucketCount = Math.min(days, 14);
-  const bucketWidth = days * 86400000 / bucketCount;
-  const tripCounts = Array<number>(bucketCount).fill(0);
-  for (const booking of snapshot?.bookings ?? []) {
-    if (booking.status !== 'completed') continue;
-    const completed = booking.transitions.find(event => event.to === 'completed');
-    const age = clock - Date.parse(completed?.occurredAt ?? '');
-    if (age >= 0 && age <= days * 86400000) {
-      tripCounts[Math.max(0, bucketCount - 1 - Math.floor(age / bucketWidth))]++;
-    }
-  }
-  const tripPeak = Math.max(1, ...tripCounts);
   const points = fresh ? locations.flatMap(booking => booking.location ? [{
     referenceCode: booking.referenceCode, lat: booking.location.lat, lng: booking.location.lng,
   }] : []) : [];
-  const select = (id: string) => { setSection(id); setMenuOpen(false); };
+  const navigationRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const focusTitle = useRef(false);
+
+  useEffect(() => {
+    if (menuOpen) {
+      navigationRef.current?.querySelector<HTMLButtonElement>('button[aria-current="page"]')?.focus();
+    } else if (focusTitle.current) {
+      focusTitle.current = false;
+      titleRef.current?.focus();
+    }
+  }, [menuOpen, section]);
+
+  const select = (id: string) => {
+    if (!menuOpen && section === id) {
+      titleRef.current?.focus();
+      return;
+    }
+    focusTitle.current = true;
+    setSection(id);
+    setMenuOpen(false);
+  };
   const activeTitle = navigation.find(([id]) => id === section)?.[2] ?? 'Executive Overview';
   const bookingsTable = (list: Booking[]) => !snapshot ? <Unavailable text="Sign in to load operational bookings." /> : !list.length ? <Unavailable text="No bookings in this view." /> : <div className="fd-table-wrap"><table><thead><tr><th>Reference</th><th>Route</th><th>Schedule</th><th>Status</th></tr></thead><tbody>{list.map(booking => <tr key={booking.id}><td>{booking.referenceCode}</td><td>{booking.pickup} → {booking.destination}</td><td>{formatTime(booking.scheduleAt)}</td><td><span className="fd-tag">{booking.status}</span></td></tr>)}</tbody></table></div>;
   const events = <Panel title="Live Activity Feed" eyebrow="Recorded lifecycle events">
@@ -166,15 +240,24 @@ export default function FounderDashboard() {
     <div><span className="fd-icon">⌁</span><h3>API Service</h3><p>{health ? health.ok ? 'Liveness confirmed' : 'Not confirmed' : 'Not checked'}</p>{health && <small>{formatTime(health.checked)}</small>}<button onClick={() => void checkHealth()}>Check liveness</button></div>
     {['Database integrity', 'Message Queue', 'Payment System', 'Notification Service', 'Runtime continuity'].map(name => <div key={name}><span className="fd-icon">◇</span><h3>{name}</h3><p>Not verified</p></div>)}
     </div><p className="fd-note">An HTTP response does not certify provider readiness or continuity.</p></Panel>;
-  const moniPanel = <Panel title="MONI CORE ASSISTANT" eyebrow="Governed integration pending"><div className="fd-moni-intro"><span className="fd-orb">✧</span><div>Your executive AI partner<br /><span className="fd-tag">Not connected</span></div></div><div className="fd-brief"><p>Operational observations are shown only after server verification.</p><p>Conversation, recommendations and governance actions are not connected in this release.</p></div><div className="fd-suggestions"><a href="/admin">Open operational administration ↗</a><button onClick={() => select('audit')}>View recorded lifecycle</button><button onClick={() => select('health')}>Inspect system checks</button></div><label className="fd-ask">ASK MONI<input disabled placeholder="Conversational backend not connected" /></label><button className="fd-wide" disabled title="Voice integration is not available">♩ Voice Command · unavailable</button><p className="fd-note">No authority, security or compliance certification is implied by this interface.</p></Panel>;
-  return <div className="founder-shell">
-    <aside className={`fd-sidebar ${menuOpen ? 'fd-open' : ''}`}><a className="fd-brand" href="/"><img src="/brand/lv-logo-header.svg" alt="LV Transport" /><span>FOUNDER OS</span></a><nav aria-label="Founder navigation">{navigation.map(([id, icon, name]) => <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => select(id)}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav><div className="fd-sidebar-state"><small>DATA CONNECTION</small><p><span className={`fd-dot ${fresh ? 'fd-dot-ok' : ''}`} />{fresh ? 'Snapshot received' : identity ? 'Awaiting current data' : 'Not authenticated'}</p><small>{snapshot ? `Observed ${formatTime(snapshot.at)}` : 'No operational observations loaded'}</small></div><div className="fd-person"><span className="fd-avatar">LV</span><div><strong>{identity ? 'Verified operator' : 'Operator access'}</strong><small>{identity ? `${identity.role} · read-only view` : 'Sign-in required for data'}</small></div></div><p className="fd-note">Governance authority is not granted by admin access.</p><a href="/" className="fd-back">← LV Transport</a></aside>
-    <div className="fd-content"><header className="fd-topbar"><button className="fd-mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button><div><span className="fd-icon">♧</span> Founder OS <small>· Governance & Intelligence Operating System</small></div><div className="fd-top-actions"><span className="fd-tag">{fresh ? 'Observed data' : 'No live assurance'}</span>{identity && <button disabled={busy} onClick={() => void logout()}>Sign out</button>}</div></header>
-      <main className="fd-main"><div className="fd-title"><div><h1>{activeTitle}</h1><span>Operational overview · LV Transport</span></div><div className="fd-period" aria-label="Completed ride period">{[7, 30, 90, 365].map(period => <button key={period} aria-pressed={days === period} onClick={() => setDays(period)}>{period === 365 ? '1Y' : `${period}D`}</button>)}</div></div>
+  const moniPanel = <Panel title="MONI CORE ASSISTANT" eyebrow="Governed integration pending"><div className="fd-moni-intro"><span className="fd-orb">✧</span><div>Your executive AI partner<br /><span className="fd-tag">Not connected</span></div></div><div className="fd-brief"><p>Operational observations are shown only after server verification.</p><p>Conversation, recommendations and governance actions are not connected in this release.</p></div><div className="fd-suggestions"><Link to="/admin">Open operational administration ↗</Link><button onClick={() => select('audit')}>View recorded lifecycle</button><button onClick={() => select('health')}>Inspect system checks</button></div><label className="fd-ask">ASK MONI<input disabled placeholder="Conversational backend not connected" /></label><button className="fd-wide" disabled title="Voice integration is not available">♩ Voice Command · unavailable</button><p className="fd-note">No authority, security or compliance certification is implied by this interface.</p></Panel>;
+  return <div className="founder-shell" lang="en">
+    <aside id="founder-sidebar" onKeyDown={event => {
+      if (menuOpen && event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+        toggleRef.current?.focus();
+      }
+    }} className={`fd-sidebar ${menuOpen ? 'fd-open' : ''}`}><Link className="fd-brand" to="/"><img src={`${import.meta.env.BASE_URL}brand/lv-logo-header.svg`} alt="LV Transport" /><span>FOUNDER OS</span></Link><nav ref={navigationRef} aria-label="Founder navigation">{navigation.map(([id, icon, name]) => <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => select(id)}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav><div className="fd-sidebar-state"><small>DATA CONNECTION</small><p><span className={`fd-dot ${fresh ? 'fd-dot-ok' : ''}`} />{fresh ? 'Snapshot received' : identity ? 'Awaiting current data' : 'Not authenticated'}</p><small>{snapshot ? `Observed ${formatTime(snapshot.at)}` : 'No operational observations loaded'}</small></div><div className="fd-person"><span className="fd-avatar">LV</span><div><strong>{identity ? 'Verified operator' : 'Operator access'}</strong><small>{identity ? `${identity.role} · read-only view` : 'Sign-in required for data'}</small></div></div><p className="fd-note">Governance authority is not granted by admin access.</p><Link to="/" className="fd-back">← LV Transport</Link></aside>
+    <div className="fd-content"><header className="fd-topbar"><button ref={toggleRef} aria-controls="founder-sidebar" className="fd-mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button><div><span className="fd-icon">♧</span> Founder OS <small>· Governance & Intelligence Operating System</small></div><div className="fd-top-actions"><span className="fd-tag">{fresh ? 'Observed data' : 'No live assurance'}</span>{identity && <button disabled={busy} onClick={() => void logout()}>Sign out</button>}</div></header>
+      <main className="fd-main"><div className="fd-title"><div><h1 ref={titleRef} tabIndex={-1}>{activeTitle}</h1><span>Operational overview · LV Transport</span></div><div className="fd-period" aria-label="Completed ride period">{[7, 30, 90, 365].map(period => <button key={period} aria-pressed={days === period} onClick={() => setDays(period)}>{period === 365 ? '1Y' : `${period}D`}</button>)}</div></div>
         {error && <p role="alert" className="fd-alert">{error}</p>}
         {!identity && <EmailLinkForm createProvider={() => createLVTransportFirebaseProvider('founder')} busy={busy}
           onSignIn={(details, remember) => authenticate('interactive', details, remember)}
           onGoogle={remember => authenticate('interactive', undefined, remember)} />}
+        {!identity && <EmailCodeForm apiBase={apiV1} busy={busy}
+          onRequest={email => new VerifiedOperationsClient(createLVTransportFirebaseProvider('founder'), apiV1, 'founder').requestEmailCode(email)}
+          onSignIn={(details, remember) => authenticate('interactive', undefined, remember, details)} />}
         {!identity && <p className="fd-access">Sign in with your authorized Founder OS account to inspect operational data.</p>}
         <div className="fd-kpis">{[
           ['Total Rides', snapshot ? String(completedInPeriod(snapshot.bookings, days, clock)) : '—', `Completed in the last ${days} days`],
@@ -185,22 +268,60 @@ export default function FounderDashboard() {
           ['Runtime Health', '—', 'Continuity not verified'],
         ].map(([label, value, note]) => <article key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>)}</div>
         {snapshot && <p className={`fd-observation ${fresh ? '' : 'fd-stale'}`}>{fresh ? 'Snapshot received' : 'STALE — previously observed values'} · {formatTime(snapshot.at)} · <button disabled={refreshing} onClick={() => { if (client.current) void refresh(client.current, generation.current); }}>{refreshing ? 'Refreshing…' : 'Refresh'}</button></p>}
-        {section === 'overview' ? <><div className="fd-dashboard-grid"><div className="fd-column"><Panel title="Attention Queue" eyebrow="Recorded exceptions and pending requests">{!snapshot ? <Unavailable text="Sign in to inspect the queue." /> : !attention.length ? <Unavailable text="No pending or failed bookings in the loaded snapshot." /> : <ul className="fd-queue">{attention.slice(0, 6).map(booking => <li key={booking.id}><span className="fd-tag">{booking.status}</span><span>{booking.referenceCode}</span><small>{formatTime(booking.scheduleAt)}</small></li>)}</ul>}<a href="/admin" className="fd-panel-link">Open Control Tower →</a></Panel><Panel title="Runtime Status" eyebrow="Evidence required"><div className="fd-runtime-grid">{['Production', 'Development', 'Edge Network', 'Mirror (DR)'].map(name => <div key={name}><h3>{name}</h3><strong>—</strong><small>Not verified</small></div>)}</div></Panel>{events}</div>
+        {section === 'overview' ? <><div className="fd-dashboard-grid"><div className="fd-column"><Panel title="Attention Queue" eyebrow="Recorded exceptions and pending requests">{!snapshot ? <Unavailable text="Sign in to inspect the queue." /> : !attention.length ? <Unavailable text="No pending or failed bookings in the loaded snapshot." /> : <ul className="fd-queue">{attention.slice(0, 6).map(booking => <li key={booking.id}><span className="fd-tag">{booking.status}</span><span>{booking.referenceCode}</span><small>{formatTime(booking.scheduleAt)}</small></li>)}</ul>}<Link to="/admin" className="fd-panel-link">Open Control Tower →</Link></Panel><Panel title="Runtime Status" eyebrow="Evidence required"><div className="fd-runtime-grid">{['Production', 'Development', 'Edge Network', 'Mirror (DR)'].map(name => <div key={name}><h3>{name}</h3><strong>—</strong><small>Not verified</small></div>)}</div></Panel>{events}</div>
           <div className="fd-column"><Panel title="Live Operations Map" eyebrow="Antwerp · Driver-reported positions">
             <FounderOperationsMap points={points} caption={!identity ? 'Sign in to see shared positions.'
               : !fresh ? 'Waiting for current operational data.' : points.length ? `${points.length} fresh shared positions` : 'No fresh shared positions.'} />
           </Panel><Panel title="Trip Performance" eyebrow={`Completed trips · Last ${days} days`}>
-            {snapshot ? <div className="fd-trip-chart" aria-label="Completed trips by time interval">
-              {tripCounts.map((count, index) => <div key={index} className="fd-trip-bar">
-                <span>{count}</span><div style={{ height: `${count / tripPeak * 100}%` }}
-                  aria-label={`${count} trips ending ${formatTime(clock - (bucketCount - 1 - index) * bucketWidth)}`} />
-              </div>)}
-            </div> : <Unavailable text="Sign in to view completed trips." />}
+            {snapshot ? <FounderTripChart bookings={snapshot.bookings} days={days} clock={clock} />
+              : <Unavailable text="Sign in to view completed trips." />}
             <p className="fd-note">Revenue data source unavailable.</p>
           </Panel><Panel title="Incident Analysis" eyebrow="Incident data"><Unavailable text="Incident data source unavailable." /></Panel></div>
           <div className="fd-column">{moniPanel}<Panel title="Pending Decisions" eyebrow="Separate governance authority"><Unavailable text="No approval provider connected. No decisions can be approved from this view." /></Panel><Panel title="Strategic Initiatives" eyebrow="Source not connected"><Unavailable text="No verified roadmap or progress records connected." /></Panel></div></div>{systemHealth}</>
-          : section === 'operations' || section === 'control' || section === 'attention' ? <Panel title={activeTitle}>{bookingsTable(section === 'attention' ? attention : snapshot?.bookings ?? [])}<a className="fd-panel-link" href="/admin">Manage bookings in the authorized Admin portal →</a></Panel>
+          : section === 'operations' || section === 'control' || section === 'attention' ? <Panel title={activeTitle}>{bookingsTable(section === 'attention' ? attention : snapshot?.bookings ?? [])}<Link className="fd-panel-link" to="/admin">Manage bookings in the authorized Admin portal →</Link></Panel>
           : section === 'drivers' ? <div className="fd-two-columns"><Panel title="Drivers">{!snapshot ? <Unavailable text="Sign in to load authorized driver observations." /> : !snapshot.drivers.length ? <Unavailable text="No driver observations recorded." /> : <ul className="fd-feed">{snapshot.drivers.map(driver => <li key={driver.id}><strong>{driver.name}</strong><span>{clock - Date.parse(driver.lastSeenAt) > 120000 ? 'unknown' : driver.status}</span><small>{formatTime(driver.lastSeenAt)}</small></li>)}</ul>}</Panel><Panel title="Vehicles">{!snapshot ? <Unavailable text="Sign in to load registered vehicles." /> : !snapshot.vehicles.length ? <Unavailable text="No registered vehicles." /> : <ul className="fd-feed">{snapshot.vehicles.map(vehicle => <li key={vehicle.id}><strong>{vehicle.registration}</strong><span>{vehicle.name}</span><small>{vehicle.fleetType}</small></li>)}</ul>}</Panel></div>
+          : section === 'finance' && stagingFinance ? <><FounderBookingFares fares={finance?.fares} /><Panel title="Stripe test payments" eyebrow="Confirmed provider data">
+            {!finance ? <Unavailable text="Confirmed test payment data is unavailable." />
+              : !finance.payments.length ? <Unavailable text="No confirmed Stripe test captures observed." />
+              : <>
+                <dl>
+                  <dt>Captured</dt><dd>{euro.format(finance.totals.capturedMinor / 100)}</dd>
+                  <dt>Refunded</dt><dd>{euro.format(finance.totals.refundedMinor / 100)}</dd>
+                  <dt>Net paid</dt><dd>{euro.format(finance.totals.netMinor / 100)}</dd>
+                </dl>
+                <ul className="fd-feed">{finance.payments.map(payment => <li key={payment.receipt}>
+                  <strong>{payment.reference}</strong>
+                  <span>Captured {euro.format(payment.capturedMinor / 100)}</span>
+                  <span>Net paid {euro.format(payment.netMinor / 100)}</span>
+                  <small>Observed {formatTime(Date.parse(payment.observedAt))} · {payment.receipt}</small>
+                  {payment.completedAt && <small>Completed {formatTime(Date.parse(payment.completedAt))}</small>}
+                  {payment.fleetType && <small>{payment.fleetType === 'external' ? 'External fleet' : 'Own fleet'}</small>}
+                  {payment.invoiceRequest && <details>
+                    <summary>Invoice requested · {formatTime(Date.parse(payment.invoiceRequest.requestedAt))}</summary>
+                    <p>{payment.invoiceRequest.legalName} · {payment.invoiceRequest.registration}</p>
+                    <p>{payment.invoiceRequest.address} · {payment.invoiceRequest.country}</p>
+                    <small>Awaiting fiscal review</small>
+                  </details>}
+                  {payment.refunds?.length > 0 && <ul>{payment.refunds.map(refund => <li key={refund.reference}>
+                    Refund {euro.format(refund.amountMinor / 100)} · {refund.reference} · {formatTime(Date.parse(refund.observedAt))}
+                  </li>)}</ul>}
+                </li>)}</ul>
+                {finance.externalSettlementBasis?.length ? <section>
+                  <h3>External fleet settlement basis</h3>
+                  <p>Completed rides with confirmed Stripe test captures, before commission.</p>
+                  <ul className="fd-feed">{finance.externalSettlementBasis.map(driver => <li key={driver.driverId}>
+                    <details>
+                      <summary>{driver.driverName ?? driver.driverId} · {euro.format(driver.netMinor / 100)}</summary>
+                      {driver.unresolvedRefundMinor > 0 && <p>Refund requests awaiting resolution · {euro.format(driver.unresolvedRefundMinor / 100)}</p>}
+                      <ul>{driver.rides.map(ride => <li key={ride.reference}>
+                        {ride.reference} · {euro.format(ride.netMinor / 100)}
+                        {ride.refundedMinor > 0 && <small>Refunded {euro.format(ride.refundedMinor / 100)}</small>}
+                      </li>)}</ul>
+                    </details>
+                  </li>)}</ul>
+                </section> : null}
+              </>}
+          </Panel></>
           : section === 'audit' ? <>{events}<Panel title="Governance Decision Log"><Unavailable text="Lifecycle events above are not governance approvals. No governance decision source is connected." /></Panel></>
           : section === 'health' ? systemHealth : section === 'moni' ? moniPanel
           : <Panel title={activeTitle}><Unavailable text="This source is not connected. No operational values or actions are available for this section." /></Panel>}

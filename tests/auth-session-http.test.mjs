@@ -3,13 +3,17 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
 
 const root = process.cwd();
 const apiRequire = createRequire(path.join(root, 'apps/api/package.json'));
 const adminRequire = createRequire(path.join(root, 'apps/admin/package.json'));
 const { build } = createRequire(adminRequire.resolve('vite'))('esbuild');
 const result = await build({
-  entryPoints: [path.join(root, 'apps/api/src/routes/v1/auth-session.routes.ts')],
+  stdin: { resolveDir: root, contents: `
+    export { createAuthSessionRoutes } from './apps/api/src/routes/v1/auth-session.routes.ts';
+    export { createFirebaseEmailCodeService } from './apps/api/src/auth/services/email-code.service.ts';
+  ` },
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['express'],
 });
 const module = { exports: {} };
@@ -74,4 +78,65 @@ test('scoped customer session cannot unlock the strict operational session', asy
     assert.equal((await fetch(base + '/session',options)).status,401);
     assert.equal((await fetch(base + '/customer-session')).status,401);
   } finally { server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); }
+});
+
+test('email code is delivered to a verified account, bound to its portal and consumed only once', async () => {
+  const app = express();
+  const email = 'driver@example.invalid';
+  let code;
+  const delivery = Promise.withResolvers();
+  const codeAvailable = Promise.withResolvers();
+  const minted = [];
+  const account = { uid: 'staging-driver', email, emailVerified: true, disabled: false,
+    customClaims: { role: 'driver', status: 'active' } };
+  const emailCodes = module.exports.createFirebaseEmailCodeService({
+    async getUserByEmail(address) {
+      assert.equal(address, email);
+      return account;
+    },
+    async createCustomToken(uid) {
+      minted.push(uid);
+      return 'fixture-custom-token';
+    },
+  }, {
+    signingKey: randomBytes(32),
+    async send(address, sentCode, portal) {
+      assert.equal(address, email);
+      assert.equal(portal, 'driver');
+      code = sentCode;
+      codeAvailable.resolve();
+      await delivery.promise;
+    },
+  });
+  app.use(express.json());
+  app.use('/auth', module.exports.createAuthSessionRoutes(async () => { throw Error('Unexpected bearer token'); }, undefined, emailCodes));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/auth`;
+  const post = (route, body) => fetch(base + '/email-code/' + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    assert.deepEqual(await (await fetch(base + '/sign-in-methods')).json(), { emailCode: true });
+    const issued = await post('request', { email, portal: 'driver' });
+    assert.equal(issued.status, 202);
+    const { challengeId } = await issued.json();
+    await codeAvailable.promise;
+    assert.match(code, /^\d{6}$/);
+    const redeem = { email, portal: 'driver', challengeId, code };
+    assert.equal((await post('redeem', { ...redeem, portal: 'admin' })).status, 401);
+    assert.equal((await post('redeem', redeem)).status, 401);
+    assert.deepEqual(minted, []);
+    delivery.resolve();
+    const results = await Promise.all([post('redeem', redeem), post('redeem', redeem)]);
+    assert.deepEqual(results.map(result => result.status).sort(), [200, 401]);
+    const accepted = results.find(result => result.status === 200);
+    assert.equal(accepted.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await accepted.json(), { success: true, token: 'fixture-custom-token' });
+    assert.deepEqual(minted, ['staging-driver']);
+  } finally {
+    delivery.resolve();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

@@ -1,12 +1,16 @@
+import { BookingStatus } from '../modules/booking/BookingStatus';
+import { RideSupport } from '../modules/booking/RideSupport';
 import { bookingTimeZone } from '../modules/moni/services/booking-time';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createLVTransportFirebaseProvider, type VerifiedOperationsClient } from '@lvtransport/auth';
 import { GoogleLoginBoundary } from '../../../admin/src/modules/auth/components/GoogleLoginBoundary';
+import { StagingCheckoutPayment } from './StagingCheckoutPayment';
 
 export type CustomerConnection = { client: VerifiedOperationsClient; userId: string };
 type Connection = (connection: CustomerConnection | null) => void;
 type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string; status: string; version: number; location?: { lat: number; lng: number; capturedAt: string } | null; assignment?: { driverName?: string; vehicleRegistration?: string } | null };
 const createProvider = () => createLVTransportFirebaseProvider('customer');
+const checkoutEnabled = import.meta.env.MODE === 'staging' && import.meta.env.VITE_LVTP_STAGING_CHECKOUT === 'true';
 
 function CustomerBookings({ client, userId, onConnection, revision }: { client: VerifiedOperationsClient; userId: string; onConnection: Connection; revision: number }) {
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -61,21 +65,30 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
     <p>Nieuwe aanvragen via het formulier worden nu aan uw geverifieerde account gekoppeld.</p>
     <p>Eerdere anonieme aanvragen blijven beschikbaar via hun referentiecode.</p>
     {!loaded && !error && <p role="status">Uw reserveringen worden geladen…</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <div>
+      <p role="alert">{error}{bookings.length > 0 && ' De getoonde statussen zijn niet actueel.'}</p>
+      <button type="button" className="text-lv-champagne underline underline-offset-4" onClick={() => void refresh()}>
+        Opnieuw proberen
+      </button>
+    </div>}
     {cancellation && <p role={cancellation.confirmed ? 'status' : 'alert'}>{cancellation.message}</p>}
     {loaded && !bookings.length && !error && <p>Er zijn nog geen reserveringen aan dit account gekoppeld.</p>}
     {bookings.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
-      <h3>{booking.referenceCode} · {booking.status}</h3>
+      <h3 className="flex flex-wrap items-center gap-2">{booking.referenceCode} <BookingStatus status={booking.status} /></h3>
       <p>{booking.pickup} → {booking.destination}</p><p>{new Date(booking.scheduleAt).toLocaleString('nl-BE', { timeZone: bookingTimeZone })}</p>
-      {booking.assignment && <p>{booking.assignment.driverName} · {booking.assignment.vehicleRegistration}</p>}
-      {booking.location && <p>Door chauffeur gemelde positie ({new Date(booking.location.capturedAt).toLocaleTimeString()}):
+      {booking.assignment?.driverName && <p>Chauffeur: {booking.assignment.driverName}</p>}
+      {booking.assignment?.vehicleRegistration && <p>Kenteken: {booking.assignment.vehicleRegistration}</p>}
+      {!error && booking.location && <p>Door chauffeur gemelde positie ({new Date(booking.location.capturedAt).toLocaleTimeString('nl-BE', { timeZone: bookingTimeZone })}):
         {' '}{booking.location.lat.toFixed(5)}, {booking.location.lng.toFixed(5)}
       </p>}
       {booking.status === 'pending' && <button disabled={busy} onClick={() => void cancel(booking)}>Annuleer aanvraag</button>}
+      <RideSupport referenceCode={booking.referenceCode} />
+      {checkoutEnabled && <StagingCheckoutPayment id={booking.id} client={client}
+        showOnReturn={new URLSearchParams(window.location.search).get('checkout') === booking.id} />}
     </article>)}
   </section>;
 }
 export default function CustomerAccount({ onConnection, revision, suggestedEmail }: { onConnection: Connection; revision: number; suggestedEmail: string }) {
-  return <GoogleLoginBoundary title="Mijn reserveringen" expectedRole="customer" createProvider={createProvider} suggestedEmail={suggestedEmail}
-    renderOperations={({ client, identity }) => <CustomerBookings client={client} userId={identity.userId} onConnection={onConnection} revision={revision} />} />;
+  return <GoogleLoginBoundary embedded title="Mijn reserveringen" expectedRole="customer" createProvider={createProvider} suggestedEmail={suggestedEmail}
+    renderOperations={({ client, identity }) => <CustomerBookings key={identity.userId} client={client} userId={identity.userId} onConnection={onConnection} revision={revision} />} />;
 }

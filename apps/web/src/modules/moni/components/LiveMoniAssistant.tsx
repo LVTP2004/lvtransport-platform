@@ -1,14 +1,9 @@
+import { bookingStatusLabel } from '../../booking/BookingStatus';
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { routePrices } from '../../pricing/constants/route-prices';
 import { hasUnverifiedNumber } from '../logic/moni-reply';
 import { readBookingStatus } from '../services/booking-status-client';
-
-const statusLabel: Record<string, string> = {
-  pending: 'Aanvraag ontvangen', assigned: 'Toegewezen', accepted: 'Geaccepteerd',
-  en_route: 'Onderweg', arrived: 'Aangekomen', in_progress: 'Rit bezig',
-  completed: 'Afgerond', cancelled: 'Geannuleerd', failed: 'Niet uitgevoerd',
-};
 
 type Reply = { text: string; destination?: string; booking?: boolean; prices?: boolean };
 type Exchange = { question: string; reply: Reply; conversation?: string };
@@ -206,6 +201,10 @@ export function LiveMoniAssistant() {
     const reply = answer(text, previous?.reply.destination);
     setExchanges(history => [...history, { question: text, reply }]);
     setQuestion('');
+    const setConversation = (conversation?: string) => {
+      if (alive.current) setExchanges(history => history.map((item, i) =>
+        i === history.length - 1 ? { ...item, conversation } : item));
+    };
     try {
       const base = (import.meta.env.VITE_API_BASE_URL ?? 'https://api.lvtransport.be').replace(/\/$/, '');
       const api = base.endsWith('/api/v1') ? base : base + '/api/v1';
@@ -220,10 +219,6 @@ export function LiveMoniAssistant() {
       });
       if (!response.ok) throw new Error('Chat unavailable');
       const knownDestination = reply.destination ?? previous?.reply.destination;
-      const setConversation = (conversation?: string) => {
-        if (alive.current) setExchanges(history => history.map((item, i) =>
-          i === history.length - 1 ? { ...item, conversation } : item));
-      };
       const invalid = (text: string) => hasUnverifiedNumber(text) || Boolean(
         knownDestination && /(?:bestemming|destination|destino|waar.*heen|naar welke).{0,60}\?/iu.test(text),
       );
@@ -236,6 +231,7 @@ export function LiveMoniAssistant() {
         ? (knownDestination ? 'Waar wilt u worden opgehaald?' : 'Vanwaar en naar welke bestemming wilt u reizen?')
         : modelReply);
     } catch {
+      setConversation(undefined);
       if (alive.current) setChatError('Het gesprek is tijdelijk niet beschikbaar. U kunt nog steeds een rit aanvragen.');
     } finally {
       chatPending.current = false;
@@ -251,7 +247,7 @@ export function LiveMoniAssistant() {
     setStatus('');
     try {
       const ride = await readBookingStatus(reference, import.meta.env.VITE_API_BASE_URL ?? 'https://api.lvtransport.be');
-      if (alive.current) setStatus(`${ride.referenceCode}: ${statusLabel[ride.status]}.`);
+      if (alive.current) setStatus(`${ride.referenceCode}: ${bookingStatusLabel(ride.status)}.`);
     } catch (error) {
       if (alive.current) setStatus(error instanceof Error ? error.message : 'De aanvraagstatus kan nu niet worden bevestigd.');
     } finally {

@@ -683,3 +683,171 @@ no publica cambios locales. El workflow de despliegue al VPS sigue pausado.
 
 La [arquitectura de roles](./MONI_ROLE_CONTROL_PLANE.md) resume los controles
 vigentes y las propuestas de MONI pendientes de revisión.
+
+### Aceptación de Stripe Checkout en staging
+
+El [plan de aceptación](./LVTRANSPORT_PAYMENT_ACCEPTANCE.md) registra la
+verificación de Checkout de prueba. La implementación conserva una sesión
+por revisión de tarifa, libera autorizaciones al cancelar y captura al
+completar la reserva. En las sesiones de prueba con Fossibot se verificaron
+retorno a Ride, recibo, cancelación y nueva aceptación al revisar la tarifa
+o perder la autorización.
+
+El candidato incorpora un receptor de notificaciones firmadas que persiste
+los eventos antes de conciliarlos. Control Tower registra reembolsos
+parciales y totales, con aprobación de otro administrador designado por UID.
+Ride muestra el saldo confirmado. Las regresiones HTTP usan un adaptador.
+Quedan pendientes la validación con Stripe de estos dos flujos, la designación
+del aprobador, el recorrido de ausencia y las decisiones de facturación y
+liquidación. Esta propuesta se limita a staging.
+
+Drive puede reportar una ausencia tras llegar al punto de recogida y
+Control Tower la confirma o la desestima. La reserva conserva motivo, fecha
+y actores. Mientras espera revisión, el viaje permanece en llegada y no
+puede iniciarse. La confirmación reutiliza la cancelación y el flujo de
+liberación de Checkout. Una prueba HTTP rechazó otros conductores y roles,
+verificó el reintento y observó una liberación con cero capturado con un
+adaptador. La aceptación con Stripe en el Fossibot queda pendiente.
+
+### Lectura financiera de Founder OS en staging
+
+Founder OS consulta importes observados y persistidos tras una captura
+confirmada por Stripe de pruebas. La vista muestra total capturado,
+reembolsos confirmados y neto, con referencia, recibo y fecha de
+observación. El endpoint de lectura exige Founder activo con
+`founder:read` y consulta el almacén sin ejecutar operaciones financieras.
+La prueba HTTP verifica el permiso y el neto de cero tras un reembolso
+total con el adaptador. Pendiente de aceptación en el Fossibot.
+
+### Continuidad de los cuatro frentes
+
+- Alta: se publicó la recepción de solicitudes verificadas, la revisión
+  de Control Tower y la vista de Drive. Se corrigieron los accesos
+  directos de ambos portales y se comprobaron las sesiones existentes
+  en la app LV instalada del Fossibot F109. La revisión por cambio de
+  vehículo se incluye en el candidato. Falta el ensayo con matrícula y
+  vigencias verificadas y la activación de la regla para la flota activa.
+- Pagos: la vista publicada de aceptación está bajo /aceptacion-lv/ y
+  usa Firebase y Stripe aislados. En la app LV, Ride abrió Stripe
+  Checkout para la reserva de pruebas 55113. Stripe confirmó 29,25 EUR
+  autorizados y 0 capturados. Tras recuperar el servidor temporal,
+  Ride mostró la autorización. No se observó la notificación firmada
+  en esa ejecución. Quedan la liberación por ausencia y los reembolsos
+  con una segunda identidad aprobadora de staging.
+- Acceso: el formulario de código de seis dígitos incluye caducidad,
+  límite de intentos y comprobación del rol en Firebase. SMTP sigue
+  pendiente de aprovisionar. Los enlaces y las sesiones actuales se
+  mantuvieron operativos.
+- Finanzas: Ride registra solicitudes de factura después de observar
+  la captura y Founder OS muestra capturas, reembolsos y la base por
+  conductor externo. Falta configurar emisor y proveedor y aprobar
+  tratamiento fiscal, comisiones, límites y calendario. No se emitieron
+  facturas ni se ejecutaron liquidaciones.
+
+La aceptación funcional se hace en la app LV instalada de
+lvtransport.be en el Fossibot, con datos de prueba separados cuando
+corresponde. La vista de Stripe requiere el túnel de staging y el
+permiso de red local. El candidato pasó typecheck, build de API y
+build web. No incluye credenciales ni cambia dependencias o despliegue.
+
+### Seguimiento del pasajero cuando falla la actualización · 05-12-2026
+
+En el candidato integrado `edf7443`, `apps/web/src/pages/CustomerAccount.tsx`
+oculta la última ubicación del conductor cuando la consulta falla, marca los
+estados conservados como desactualizados y permite reintentar. Identifica el
+nombre del conductor y la matrícula por separado cuando el servidor los
+devuelve. Al cambiar la identidad verificada, React vuelve a iniciar la vista
+de reservas para evitar conservar datos de la cuenta anterior.
+
+Verificados el typecheck web, una compilación Vite en directorio temporal y
+28 pruebas de reservas, seguimiento, acceso y almacenamiento de staging.
+El cambio sigue en el candidato local. Queda probar en la app instalada del
+Fossibot la pérdida y recuperación de conexión durante un viaje asignado,
+así como el cambio de cuenta, antes de considerar aceptada esta mejora.
+
+### Caducidad de ubicaciones recibidas con retraso · 05-12-2026
+
+`apps/api/src/modules/bookings/operations.ts` aplica el límite existente de
+120 segundos también desde la captura en el dispositivo. Una muestra que
+llega tarde deja de estar visible al vencer su antigüedad real. La sesión de
+compartición sigue activa y admite una muestra nueva del conductor asignado.
+
+`tests/operational-platform-http.test.mjs` reproduce la incidencia con una
+muestra que llega con 110 segundos de antigüedad y verifica su desaparición
+y recuperación desde la cuenta del pasajero. La prueba falló antes del
+cambio. Después pasaron 35 pruebas HTTP de reservas y operación, además del
+typecheck de la API. Cambios locales, sin despliegue. Queda la aceptación
+del seguimiento con conexión intermitente en la app instalada.
+
+### Contacto de soporte desde la reserva · 05-12-2026
+
+`apps/web/src/modules/booking/RideSupport.tsx` reutiliza el teléfono y el
+correo públicos de LVTransport. Se muestra en el seguimiento público
+(`PublicBooking.tsx`) y en cada reserva de la cuenta (`CustomerAccount.tsx`).
+Una referencia de reserva devuelta por la API se añade al asunto del correo.
+Editar el código en seguimiento elimina la referencia anterior hasta que el
+servidor confirme la nueva. El enlace abre el cliente del pasajero y no incluye
+direcciones, coordenadas ni otros datos del viaje.
+
+`tests/portal-accessibility.test.mjs` verifica los enlaces públicos y el
+asunto con una referencia que conserva sus ceros iniciales. Pasaron 11 pruebas
+de accesibilidad, navegación y seguimiento, además del typecheck y la
+compilación web. Cambio local, sin envío de correos ni despliegue. Fossibot no
+apareció en ADB ni en mDNS, por lo que queda probar los enlaces en la app
+instalada con los manejadores de teléfono y correo del dispositivo.
+
+### Precio de ruta en la solicitud pública · 05-12-2026
+
+`PublicBooking.tsx` distingue el precio pendiente del viaje solicitado
+del importe publicado como ejemplo para un destino. El catálogo permanece
+igual. El formulario no afirma que la referencia se aplique a la dirección de
+salida seleccionada. No se modificaron el cálculo, la confirmación de tarifa
+ni los pagos.
+
+`tests/portal-accessibility.test.mjs` comprueba la distinción con una solicitud
+Gent–Zaventem y la referencia publicada de 80 EUR. Pasaron 11 pruebas de
+portales, navegación y MoniRide, además del typecheck y la compilación web.
+Queda pendiente una cotización previa basada en el recorrido real y validada
+por operaciones. El importe de ejemplo y los valores de distancia y duración
+por defecto del motor actual no prueban esa capacidad.
+
+### Recuperación del envío GPS en Drive · 05-12-2026
+
+`apps/driver/src/app/DriverOperations.tsx` mantiene la sesión de
+compartición autorizada ante fallos transitorios de red o de GPS y avisa
+hasta que se confirma una nueva posición. Una sesión rechazada o un permiso
+denegado detienen la compartición y requieren que el conductor vuelva a
+activarla. No se crea una sesión nueva de forma automática. El servicio
+`driver-gps.service.ts` reinicia su filtro de muestras al iniciar una
+observación. `tests/operations-accessibility.test.mjs` verifica los timeouts,
+la denegación de permiso y el primer punto al reiniciar.
+
+Pasaron 40 pruebas de operaciones, cliente y API, los typechecks de Driver
+y Web y la compilación web. Cambio local. Queda validar la recuperación
+con GPS y red reales en el dispositivo instalado.
+
+### Verificación conjunta del candidato local · 05-12-2026
+
+En el candidato integrado `edf7443` con los cambios locales, pasaron los
+typechecks de aplicaciones, las 116 pruebas JavaScript del directorio
+`tests/` y 17 pruebas TypeScript de Checkout, pagos simulados y ciclo de
+reserva. La ejecución de la suite completa requirió acceso a servidores
+temporales en loopback. Las pruebas verifican asignación y finalización,
+seguimiento persistente, aislamiento por roles, cancelación, caducidad de
+autorización y conciliación idempotente. Las escrituras de pago se simularon.
+
+GitHub mantiene #454 abierto en `ae83336d`, con `REVIEW_REQUIRED` y estado
+`BLOCKED`. Ese SHA es distinto del candidato local verificado. Fossibot no
+aparece en ADB. Persisten la aceptación de la app instalada, la verificación
+con el proveedor de prueba activo y la publicación autorizada del candidato.
+
+### Preparación de la entrega integrada · 05-12-2026
+
+El candidato de diciembre incluye la corrección de readiness que ya se
+ejecuta en producción. Los archivos Firebase, health, repositorio,
+`dependency-readiness.ts` y la prueba HTTP se recuperaron del parche
+verificado del despliegue anterior. La nueva entrega conserva las sondas
+de autenticación Firebase y lectura de reservas. La rama de entrega se
+prepara sobre el candidato integrado que contiene el `main` remoto
+`e66c905`. La revisión independiente del último push continúa siendo
+requisito de la rama protegida.

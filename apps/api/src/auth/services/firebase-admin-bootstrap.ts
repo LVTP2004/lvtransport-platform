@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { createFirebaseEmailCodeService } from './email-code.service.js';
 import { createFirebaseIdentityVerifier } from './firebase-identity-verifier.js';
 
 const productionProject = 'lv-tranport';
@@ -46,13 +48,28 @@ function configuredAuth(projectId: string) {
   return getAuth(app);
 }
 
+export async function probeConfiguredFirebaseAuth(): Promise<boolean> {
+  const projectId = resolveFirebaseProject();
+  if (process.env.FIREBASE_AUTH_EMULATOR_HOST) throw new Error('Emulator mode is not allowed here');
+  // Only probe the deployed ADC file configuration. Skip implicit credential discovery.
+  if (!process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) return false;
+  // A single synthetic UID exercises authenticated lookup without needing a real account.
+  await configuredAuth(projectId).getUsers([{ uid: `lvtp-readiness-${randomUUID()}` }]);
+  return true;
+}
+
+export function createConfiguredEmailCodeService(projectId: string,
+  options: Parameters<typeof createFirebaseEmailCodeService>[1]) {
+  return createFirebaseEmailCodeService(configuredAuth(projectId), options);
+}
+
 export function createConfiguredFirebaseVerifier(projectId: string) {
   return createFirebaseIdentityVerifier(configuredAuth(projectId), projectId);
 }
 
-export function createConfiguredCustomerVerifier(projectId = productionProject) {
+export function createConfiguredCustomerVerifier(projectId = productionProject, requireVerifiedEmail = false) {
   return createFirebaseIdentityVerifier(configuredAuth(projectId), projectId, Date.now,
-    { allowUnassignedCustomer: true });
+    { allowUnassignedCustomer: true, requireVerifiedEmail });
 }
 
 /** Resolve only an already authorized driver; never grants roles or creates users. */

@@ -35,11 +35,13 @@ export const createDriverGpsService = (options: DriverGpsOptions = {}) => {
   };
 
   return {
-    start(onSnapshot: (snapshot: GpsSnapshot) => void, onError: (message: string) => void) {
+    start(onSnapshot: (snapshot: GpsSnapshot) => void, onError: (message: string, fatal: boolean) => void) {
       if (!navigator.geolocation) {
-        onError('GPS is not available on this browser/device.');
+        onError('Dit apparaat kan geen GPS-locatie delen.', true);
         return;
       }
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      lastSent = null;
       watchId = navigator.geolocation.watchPosition((position) => {
         const snapshot: GpsSnapshot = {
           lat: position.coords.latitude,
@@ -53,7 +55,8 @@ export const createDriverGpsService = (options: DriverGpsOptions = {}) => {
         lastSent = snapshot;
         onSnapshot(snapshot);
       }, (error) => {
-        onError(error.code === error.PERMISSION_DENIED ? 'Location permission denied. Live tracking is off.' : 'Unable to read location right now.');
+        const denied = error.code === error.PERMISSION_DENIED;
+        onError(denied ? 'Locatietoegang is geweigerd. Delen is gestopt.' : 'Wachten op een nieuwe GPS-positie.', denied);
       }, { enableHighAccuracy: true, maximumAge: 4000, timeout: 12000 });
     },
     stop() {

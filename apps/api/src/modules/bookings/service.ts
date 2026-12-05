@@ -5,9 +5,9 @@ import { bookingRepository, type BookingRepository } from './repository.js';
 import { TERMINAL_BOOKING_STATUSES, type CanonicalBookingLifecycleStatus } from '../../types/lifecycle.js';
 import { validateLifecycleTransition } from './lifecycle-validation.js';
 import { DomainError } from '../../errors/domain-error.js';
-import { createBookingDuplicateFingerprint } from './fingerprint.js';
 import { projectOperationalBooking } from './operational-projection.js';
 import { logger } from '../../utils/logger.js';
+import type { NewBookingNotification } from './new-booking-notification.js';
 
 const createSafeFareQuote = (input: CreateBookingDto, now: string) => {
   const distance = input.estimatedDistanceKm ?? 5;
@@ -34,6 +34,7 @@ const createSafeFareQuote = (input: CreateBookingDto, now: string) => {
 export function createBookingFlowService(
   repository: BookingRepository = bookingRepository,
   project: (booking: BookingRecord) => void = projectOperationalBooking,
+  notify?: (event: NewBookingNotification) => Promise<void>,
 ) {
   const projectPersisted = (booking: BookingRecord): BookingRecord => {
     try {
@@ -47,21 +48,6 @@ export function createBookingFlowService(
   };
   return {
     async createBooking(input: CreateBookingDto, idempotencyKey: string): Promise<BookingRecord> {
-      const existing = await repository.findByIdempotencyKey(idempotencyKey);
-      if (existing) {
-        if ((existing.customerIdentityVerified === true) !== (input.customerIdentityVerified === true)
-            || (input.customerIdentityVerified === true && existing.customerId !== input.customerId)) {
-          throw new Error('Booking identity scope conflict');
-        }
-        return projectPersisted(existing);
-      }
-
-      const duplicateFingerprint = createBookingDuplicateFingerprint(input);
-      if (duplicateFingerprint) {
-        const recentDuplicate = await repository.findRecentDuplicateFingerprint(duplicateFingerprint, 2 * 60_000);
-        if (recentDuplicate) return projectPersisted(recentDuplicate);
-      }
-
       const now = new Date().toISOString();
       const booking: BookingRecord = {
         id: randomUUID(),
@@ -72,7 +58,7 @@ export function createBookingFlowService(
         customerTier: input.customerTier ?? (input.serviceType === 'vip' ? 'vip' : 'retail'),
         fareQuote: createSafeFareQuote(input, now),
         billing: {
-          invoiceLifecycleState: 'ready_for_invoice',
+          invoiceLifecycleState: 'not_ready',
           isBillingConsistent: true,
           synchronizedAt: now
         },
@@ -109,7 +95,16 @@ export function createBookingFlowService(
         }
       };
 
-      return projectPersisted(await repository.create(booking));
+      const { booking: saved, inserted } = await repository.createWithResult(booking, 2 * 60_000);
+      if (inserted && notify) {
+        void Promise.resolve().then(() => notify({
+          referenceCode: saved.referenceCode,
+          scheduleAt: new Date(saved.scheduleAt).toISOString(),
+        })).catch(() => {
+          logger.warn('booking.new_notification.failed', { bookingId: saved.id });
+        });
+      }
+      return projectPersisted(saved);
     },
 
     async getPublicBookingStatus(reference: string) {
