@@ -1,7 +1,7 @@
 import { FounderOperationsMap } from '../../../web/src/pages/FounderOperationsMap';
 import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from '../../../web/src/pages/StagingCheckoutPayment';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { OperationsRequestError, type VerifiedOperationsClient } from '@lvtransport/auth';
+import type { VerifiedOperationsClient } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
 
 type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
@@ -244,7 +244,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
         }
       } catch (cause) {
         if (!mounted.current) return;
-        if (cause instanceof OperationsRequestError && cause.status === 409) {
+        if (cause instanceof Error && 'status' in cause && cause.status === 409) {
           setSelection(current => ({ ...current, [booking.id]: '' }));
         }
         setAssignmentFeedback({ id: booking.id, text: cause instanceof Error ? cause.message : 'Assignment failed.' });
