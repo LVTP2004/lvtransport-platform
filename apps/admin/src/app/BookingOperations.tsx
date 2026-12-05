@@ -1,3 +1,4 @@
+import { useFreshBookingLocations, type BookingLocation } from '../../../web/src/modules/booking/booking-location';
 import { FounderOperationsMap } from '../../../web/src/pages/FounderOperationsMap';
 import { EstimatedFareBreakdown, type ConfirmedFare, type EstimatedFare } from '../../../web/src/pages/StagingCheckoutPayment';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -5,7 +6,7 @@ import type { VerifiedOperationsClient } from '@lvtransport/auth';
 import { StagingCheckoutRefunds } from './StagingCheckoutRefunds';
 
 type Booking = { id: string; referenceCode: string; pickup: string; destination: string; scheduleAt: string;
-  customerName?: string; customerPhone?: string; customerEmail?: string; notes?: string; status: string; version: number; location?: { lat: number; lng: number; capturedAt: string; receivedAt?: string } | null; assignment: { driverId: string; vehicleId: string } | null;
+  customerName?: string; customerPhone?: string; customerEmail?: string; notes?: string; status: string; version: number; location?: BookingLocation | null; assignment: { driverId: string; vehicleId: string } | null;
   passengerAbsence?: { reason: string; reportedBy: string; reportedAt: string;
     resolution?: { decision: string; reason: string; by: string; at: string } };
   transitions: { to: string; occurredAt: string; metadata?: { actor_id?: string; operation_id?: string } }[] };
@@ -215,14 +216,10 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     });
   }
   const availableDrivers = drivers.filter(driver => driver.status === 'available');
+  const freshLocations = useFreshBookingLocations(bookings, refreshError);
   const livePoints = bookings.flatMap(booking => {
-    const point = booking.location;
-    if (!point || terminal.has(booking.status)) return [];
-    const age = Date.now() - Date.parse(point.receivedAt ?? point.capturedAt);
-    if (age < 0 || age > 120000 || !Number.isFinite(age)
-      || !Number.isFinite(point.lat) || Math.abs(point.lat) > 90
-      || !Number.isFinite(point.lng) || Math.abs(point.lng) > 180) return [];
-    return [{ referenceCode: booking.referenceCode, lat: point.lat, lng: point.lng }];
+    const point = freshLocations.get(booking.id);
+    return point ? [{ referenceCode: booking.referenceCode, lat: point.lat, lng: point.lng }] : [];
   });
   const queue = [...bookings].sort((a, b) => Number(needsAbsenceReview(b)) - Number(needsAbsenceReview(a))
     || Number(b.status === 'pending') - Number(a.status === 'pending'));
@@ -320,7 +317,9 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
     </section>
     <section hidden={section !== 'reservations'} className="lv-operations-panel space-y-4"><h2 className="text-xl">Reservations</h2>
       {updated && !bookings.length && <p>No bookings loaded.</p>}
-      {queue.map(booking => <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
+      {queue.map(booking => {
+        const point = freshLocations.get(booking.id);
+        return <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
         <h3>{booking.referenceCode} · {booking.status}</h3>
         {checkoutEnabled && <BookingFareDetails client={client} updated={updated} editable={!terminal.has(booking.status)} busy={busy} run={run}
           path={`/operations/staging-checkout/${encodeURIComponent(booking.id)}/confirm`} />}
@@ -349,8 +348,8 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
         {booking.customerPhone && <p><a href={`tel:${booking.customerPhone}`}>{booking.customerPhone}</a></p>}
         {booking.customerEmail && <p><a href={`mailto:${encodeURIComponent(booking.customerEmail)}`}>{booking.customerEmail}</a></p>}
         {booking.notes && <p>{booking.notes}</p>}
-        {booking.location && <p>Driver-reported location ({new Date(booking.location.capturedAt).toLocaleTimeString()}):
-          {' '}{booking.location.lat.toFixed(5)}, {booking.location.lng.toFixed(5)}
+        {point && <p>Driver-reported location ({new Date(point.capturedAt).toLocaleTimeString()}):
+          {' '}{point.lat.toFixed(5)}, {point.lng.toFixed(5)}
         </p>}
         {booking.assignment && <p>Driver: {drivers.find(d => d.id === booking.assignment?.driverId)?.name ?? booking.assignment.driverId} · Vehicle: {vehicles.find(v => v.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment.vehicleId}</p>}
         {((booking.status === 'pending' && !booking.assignment) || (booking.status === 'assigned' && booking.assignment)) && (
@@ -373,7 +372,8 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
         <details className="mt-3"><summary>History</summary><ol>{booking.transitions.map((transition, index) => <li key={index}>
           {new Date(transition.occurredAt).toLocaleString()} · {transition.to}{transition.metadata?.actor_id && ` · ${transition.metadata.actor_id}`}
         </li>)}</ol></details>
-      </article>)}
+      </article>;
+      })}
     </section>
     </div>
   </div>;
