@@ -4,11 +4,17 @@ import path from 'node:path';
 import test from 'node:test';
 const require = createRequire(path.join(process.cwd(), 'apps/admin/package.json'));
 const { build } = createRequire(require.resolve('vite'))('esbuild');
-const output = await build({ entryPoints: [path.join(process.cwd(), 'apps/web/src/modules/moni/services/booking-status-client.ts')],
+const output = await build({ stdin: {
+  contents: `
+    export { readBookingStatus } from './apps/web/src/modules/moni/services/booking-status-client';
+    export { bookingUnconfirmedMessage, createBookingRequestKeys, submitGuestBooking } from './apps/web/src/modules/booking/booking-request';
+  `,
+  resolveDir: process.cwd(),
+},
   bundle: true, write: false, platform: 'node', format: 'cjs' });
 const module = { exports: {} };
 new Function('require','module','exports',output.outputFiles[0].text)(require,module,module.exports);
-const { readBookingStatus } = module.exports;
+const { bookingUnconfirmedMessage, createBookingRequestKeys, readBookingStatus, submitGuestBooking } = module.exports;
 const reference = 'LV-SYNTHETIC-TEST';
 const response = (body, status=200) => new Response(JSON.stringify(body), { status });
 
@@ -39,4 +45,38 @@ test('unknown, mismatched and failed tracking is never reported as a confirmed b
   }
   await assert.rejects(readBookingStatus(reference,'https://synthetic.invalid',async()=>response({},404)));
   await assert.rejects(readBookingStatus('../escape','https://synthetic.invalid',async()=>assert.fail('invalid reference must not fetch')));
+});
+
+test('a guest request with a lost response keeps its original key after another form attempt', async () => {
+  const keys = createBookingRequestKeys(() => crypto.randomUUID());
+  const payload = JSON.stringify({ pickup: 'Antwerpen-Centraal', destination: 'Zaventem' });
+  const saved = new Map();
+  async function send(url, options) {
+    assert.equal(url, 'https://synthetic.invalid/api/v1/bookings');
+    assert.equal(options.body, payload);
+    assert.ok(options.signal instanceof AbortSignal);
+    const key = options.headers['Idempotency-Key'];
+    if (!saved.has(key)) {
+      saved.set(key, { referenceCode: '00427', status: 'pending' });
+      throw new DOMException('Synthetic timeout after save', 'TimeoutError');
+    }
+    return response({ success: true, booking: saved.get(key) }, 201);
+  }
+  const api = 'https://synthetic.invalid/api/v1';
+  await assert.rejects(submitGuestBooking(api, payload, keys(payload, null), send),
+    { message: bookingUnconfirmedMessage });
+  keys(JSON.stringify({ pickup: 'Gent', destination: 'Zaventem' }), null);
+  assert.throws(() => keys(payload, 'another-customer'), /hetzelfde account/);
+  assert.deepEqual(await submitGuestBooking(api, payload, keys(payload, null), send),
+    { referenceCode: '00427', status: 'pending' });
+  assert.equal(saved.size, 1);
+});
+
+test('guest intake distinguishes invalid values from an unverified server response', async () => {
+  const send = async (result, status) => submitGuestBooking('https://synthetic.invalid/api/v1', '{}', 'synthetic-key',
+    async () => response(result, status));
+  await assert.rejects(send({ message: 'Vul uw vertrekadres in.' }, 400), /Vul uw vertrekadres in/);
+  await assert.rejects(send({ message: 'Do not expose an internal error' }, 500), { message: bookingUnconfirmedMessage });
+  await assert.rejects(send({ success: false, booking: { referenceCode: '00427', status: 'pending' } }, 201),
+    { message: bookingUnconfirmedMessage });
 });
