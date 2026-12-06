@@ -1037,14 +1037,22 @@ crea ni modifica cuentas o reservas.
 La prueba HTTP de staging verifica readiness 200, las dependencias, el UID
 sintético y `Cache-Control: no-store`; también verifica 503 cuando falta la
 persistencia. Pasaron las cinco pruebas de `tests/staging-checkout-auth.test.mjs`
-y el typecheck de API. Aún falta empaquetar y activar este cambio en Recorrido.
+y el typecheck y build de API. El primer paquete usó CommonJS y el servicio
+ESM lo rechazó; Leónidas registró el fallo y restauró el servicio previo.
+Reempaqueté el mismo commit en formato ES module. La segunda activación terminó
+`EXECUTED` con recibo `89a218aafaf94599b0f91936a0464546`, huella del paquete
+`5db042f37f4be5d0dbcf2f9ea4aa3e52f6a07d2329d596e1bac16ad5ebcfdcb5` y 254
+archivos verificados. El rollback conserva la entrega anterior en
+`/var/www/lvtransport-web/aceptacion-lv/.recorrido-89a218aafaf94599b0f91936a0464546`.
+Tras la activación, `/health` y `/api/v1/health/readiness` responden 200;
+readiness informa `READY`, Firebase Auth `passed` y persistencia `passed`.
 
-La sesión actual no dispone de Firebase CLI ni de conexión SSH a Minisforum
-(el sandbox rechazó el socket); tampoco expone un conector Firebase. Por eso
-no pude verificar una credencial autorizada de escritura para crear o activar
-`leo.vargas@outlook.be` en el proyecto de staging. No se cambió ninguna cuenta,
-no se envió un código y no se tocó producción. Siguiente paso: recuperar el
-acceso al gestor de Firebase staging en Minisforum, crear/verificar solo la
-cuenta Driver indicada con `role=driver` y `status=active` sin marcar correo
-como verificado hasta que su propietario complete la verificación, y volver
-a aceptar Drive desde la app instalada.
+La credencial de Firebase disponible en Minisforum solo permite lectura.
+Con ella se confirmó que `leo.vargas@outlook.be` no existe; `createUser`
+respondió `auth/insufficient-permission`, por lo que Firebase no creó nada.
+El archivo de reasignación Driver encontrado no coincide con esta cuenta y
+quedó intacto. No se cambió ninguna cuenta, no se envió correo y no se marcó
+un correo como verificado. La aceptación de Drive en el Fossibot sigue
+pendiente hasta disponer de una identidad Firebase staging con permiso de
+escritura autorizado para esta alta, enviar el flujo de verificación y
+completar el acceso en la app instalada. Producción no se tocó.
