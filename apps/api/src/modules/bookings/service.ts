@@ -8,6 +8,7 @@ import { DomainError } from '../../errors/domain-error.js';
 import { projectOperationalBooking } from './operational-projection.js';
 import { logger } from '../../utils/logger.js';
 import type { NewBookingNotification } from './new-booking-notification.js';
+import { queueBookingSms } from './sms-alert-delivery.js';
 
 const createSafeFareQuote = (input: CreateBookingDto, now: string) => {
   const distance = input.estimatedDistanceKm ?? 5;
@@ -35,6 +36,7 @@ export function createBookingFlowService(
   repository: BookingRepository = bookingRepository,
   project: (booking: BookingRecord) => void = projectOperationalBooking,
   notify?: (event: NewBookingNotification) => Promise<void>,
+  queueNotification = false,
 ) {
   const projectPersisted = (booking: BookingRecord): BookingRecord => {
     try {
@@ -95,7 +97,7 @@ export function createBookingFlowService(
         }
       };
 
-      const { booking: saved, inserted } = await repository.createWithResult(booking, 2 * 60_000);
+      const { booking: saved, inserted } = await repository.createWithResult(booking, 2 * 60_000, queueNotification);
       if (inserted && notify) {
         void Promise.resolve().then(() => notify({
           referenceCode: saved.referenceCode,
@@ -184,4 +186,4 @@ export function createBookingFlowService(
   };
 }
 
-export const bookingFlowService = createBookingFlowService();
+export const bookingFlowService = createBookingFlowService(bookingRepository, projectOperationalBooking, undefined, queueBookingSms);

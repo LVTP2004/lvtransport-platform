@@ -1,3 +1,4 @@
+import { RideSupport } from '../../../web/src/modules/booking/RideSupport';
 import { createDriverGpsService } from '../modules/tracking/services/driver-gps.service';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OperationsRequestError, type VerifiedOperationsClient } from '@lvtransport/auth';
@@ -219,6 +220,7 @@ export function DriverOperations({ client }: { client: VerifiedOperationsClient 
       {booking.customerName && <p>{booking.customerName}</p>}
       {booking.customerPhone && <p><a href={`tel:${booking.customerPhone}`}>{booking.customerPhone}</a></p>}
       {booking.notes && <p>{booking.notes}</p>}
+      {booking.id === activeBooking?.id && <RideSupport referenceCode={booking.referenceCode} />}
       <p>Voertuig: {vehicles.find(vehicle => vehicle.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment?.vehicleId}</p>
       {booking.status === 'assigned' && <p>Er is een rit aan u toegewezen. Accepteer de rit om verder te gaan.</p>}
       {passengerAbsenceEnabled && booking.status === 'arrived' && !booking.passengerAbsence && <form onSubmit={event => {

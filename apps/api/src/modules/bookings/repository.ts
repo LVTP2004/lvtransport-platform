@@ -5,11 +5,12 @@ import { createReferenceCode } from './reference-code.js';
 import { dirname, resolve } from 'node:path';
 import { DomainError } from '../../errors/domain-error.js';
 import type { BookingRecord } from './dto.js';
+import type { NewBookingNotification } from './new-booking-notification.js';
 import { createBookingDuplicateFingerprint } from './fingerprint.js';
 
 export interface BookingRepository {
   create(record: BookingRecord, duplicateWindowMs?: number): Promise<BookingRecord>;
-  createWithResult(record: BookingRecord, duplicateWindowMs?: number): Promise<{ booking: BookingRecord; inserted: boolean }>;
+  createWithResult(record: BookingRecord, duplicateWindowMs?: number, queueNotification?: boolean): Promise<{ booking: BookingRecord; inserted: boolean }>;
   update(record: BookingRecord): Promise<BookingRecord>;
   findByIdempotencyKey(idempotencyKey: string): Promise<BookingRecord | null>;
   findRecentDuplicateFingerprint(fingerprint: string, maxAgeMs: number): Promise<BookingRecord | null>;
@@ -44,6 +45,7 @@ export type BookingStore = {
   drivers?: Record<string, OperationalDriver>;
   driverApplications?: Record<string, DriverApplication>;
   operations?: Record<string, { digest: string; receipt: OperationReceipt }>;
+  pendingSmsAlerts?: Record<string, NewBookingNotification>;
 };
 
 const maxReadinessBytes = 16 * 1024 * 1024;
@@ -136,7 +138,7 @@ export class FileBookingRepository implements BookingRepository {
     return (await this.createWithResult(record, duplicateWindowMs)).booking;
   }
 
-  async createWithResult(record: BookingRecord, duplicateWindowMs?: number) {
+  async createWithResult(record: BookingRecord, duplicateWindowMs?: number, queueNotification = false) {
     const store = this.readStore();
     const idempotencyKey = record.lifecycle.initIdempotencyKey;
     const existingId = store.idempotencyIndex[idempotencyKey];
@@ -170,6 +172,13 @@ export class FileBookingRepository implements BookingRepository {
     const referenceCode = used.has(record.referenceCode) ? createReferenceCode(used) : record.referenceCode;
     const saved = referenceCode === record.referenceCode ? record : { ...record, referenceCode };
     store.bookings.unshift(saved);
+    if (queueNotification) {
+      store.pendingSmsAlerts ??= {};
+      store.pendingSmsAlerts[saved.id] = {
+        referenceCode: saved.referenceCode,
+        scheduleAt: new Date(saved.scheduleAt).toISOString(),
+      };
+    }
     if (fingerprint) {
       store.fingerprintIndex ??= {};
       store.fingerprintIndex[fingerprint] = { bookingId: record.id, createdAt: record.createdAt };

@@ -12,6 +12,7 @@ import { createFirebaseIdentityVerifier } from './auth/services/firebase-identit
 import { FileBookingRepository } from './modules/bookings/repository.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
 import { notifyNewBookingViaN8n } from './modules/bookings/new-booking-notification.js';
+import { queueBookingSms, startSmsAlertDelivery } from './modules/bookings/sms-alert-delivery.js';
 import { createBookingOperations } from './modules/bookings/operations.js';
 import { createStagingCheckout, isHostedStagingCheckoutOrigin, isStagingCheckoutOrigin } from './modules/payments/staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './modules/payments/staging-checkout-webhooks.js';
@@ -102,7 +103,7 @@ const customer = createFirebaseIdentityVerifier(auth, projectId, Date.now, { all
 const applicant = createFirebaseIdentityVerifier(auth, projectId, Date.now,
   { allowUnassignedCustomer: true, requireVerifiedEmail: true });
 const repository = new FileBookingRepository(resolve(dataRoot, 'bookings.json'));
-const flow = createBookingFlowService(repository, undefined, notifyNewBookingViaN8n);
+const flow = createBookingFlowService(repository, undefined, queueBookingSms ? undefined : notifyNewBookingViaN8n, queueBookingSms);
 const operations = createBookingOperations(repository, async id => {
   const driver = await auth.getUser(id);
   if (driver.disabled || driver.customClaims?.role !== 'driver' || driver.customClaims?.status !== 'active') throw Error('Driver unavailable');
@@ -141,4 +142,7 @@ server.use('/api/v1/auth', createAuthSessionRoutes(verify, customer, emailCodes)
 server.use('/api/v1/customer', createCustomerAccountRoutes(customer, flow, operations, applicant));
 server.use('/api/v1/operations', createBookingOperationsRoutes(verify, operations, true, true));
 server.get('/health', (_req, res) => res.json({ staging: true, payments: key ? 'stripe-test' : 'disabled' }));
-server.listen(port, '127.0.0.1', () => console.log('LVTransport staging is listening on loopback'));
+server.listen(port, '127.0.0.1', () => {
+  startSmsAlertDelivery(repository);
+  console.log('LVTransport staging is listening on loopback');
+});

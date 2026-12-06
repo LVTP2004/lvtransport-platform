@@ -132,7 +132,7 @@ test('backend denies forged roles, another driver, invalid transitions and stale
   assert.equal((await request('/operations/bookings', 'admin')).headers.get('cache-control'), 'no-store');
 });
 
-test('Tower replaces a pending offer with an audited assignment and cannot replace an accepted trip', async t => {
+test('Tower recovers a pending offer after a driver disconnects with an audited assignment and protects the accepted trip', async t => {
   const f = await setup(t);
   const { request, saved } = f;
   const previousVehicle = await f.ready('driver-one', 'SYN-1');
@@ -151,6 +151,16 @@ test('Tower replaces a pending offer with an audited assignment and cannot repla
   const stale = await assign('admin', 'driver-two', 1, 'dispatch-stale');
   assert.equal(stale.status, 409);
   assert.equal(stale.body.code, 'VERSION_CONFLICT');
+
+  f.advance(120_001);
+  const offline = (await request('/operations/drivers', 'admin')).body.drivers;
+  assert.equal(offline.find(driver => driver.id === 'driver-one').status, 'unknown');
+  assert.equal(offline.find(driver => driver.id === 'driver-one').desired_state, 'available');
+  const staleReplacement = await assign('admin', 'driver-two', 2, 'dispatch-offline-replacement');
+  assert.equal(staleReplacement.status, 409);
+  assert.equal((await request('/operations/bookings', 'admin')).body.bookings[0].version, 2);
+  assert.equal((await request('/operations/drivers/me/heartbeat', 'driver-two',
+    { vehicleId: replacementVehicle.id })).status, 200);
 
   const replace = () => assign('admin', 'driver-two', 2, 'dispatch-replace');
   const replaced = await replace();
@@ -175,7 +185,8 @@ test('Tower replaces a pending offer with an audited assignment and cannot repla
   assert.equal((await request(locationPath, 'driver-two', { sessionId, position })).status, 409);
 
   const replacementSession = (await request(locationPath, 'driver-two', { sharing: true })).body.sessionId;
-  assert.equal((await request(locationPath, 'driver-two', { sessionId: replacementSession, position })).status, 200);
+  const freshPosition = { ...position, capturedAt: '2026-11-15T12:02:00.001Z' };
+  assert.equal((await request(locationPath, 'driver-two', { sessionId: replacementSession, position: freshPosition })).status, 200);
   const replay = await replace();
   assert.equal(replay.body.replayed, true);
   assert.equal(replay.body.operation.id, replaced.body.operation.id);
@@ -186,6 +197,8 @@ test('Tower replaces a pending offer with an audited assignment and cannot repla
   assert.equal((await request(booking + '/status', 'driver-two',
     { status: 'accepted', expectedVersion: 3 }, 'dispatch-new-accept')).status, 200);
 
+  assert.equal((await request('/operations/drivers/me/heartbeat', 'driver-one',
+    { vehicleId: previousVehicle.id })).status, 200);
   const active = await assign('admin', 'driver-one', 4, 'dispatch-active-replacement');
   assert.equal(active.status, 409);
   assert.equal(active.body.code, 'BOOKING_ALREADY_ASSIGNED');
@@ -241,6 +254,12 @@ for (const decision of ['confirmed', 'dismissed']) {
     assert.equal(reported.body.booking.status, 'arrived');
     assert.equal(reported.body.booking.passengerAbsence.reportedBy, 'driver-one');
     assert.equal(reported.body.booking.passengerAbsence.reason, report.reason);
+    const founderAbsence = async () => {
+      const result = await request('/operations/bookings', 'founder');
+      assert.equal(result.status, 200);
+      return result.body.bookings.find(item => item.id === saved.id).passengerAbsence;
+    };
+    assert.deepEqual(await founderAbsence(), { reportedAt: reported.body.booking.passengerAbsence.reportedAt });
     assert.equal((await request(absence, 'driver-one', report, 'absence-report')).body.replayed, true);
     const expectedVersion = reported.body.booking.version;
     const start = () => request(booking + '/status', 'driver-one',
@@ -258,6 +277,11 @@ for (const decision of ['confirmed', 'dismissed']) {
     const resolved = await review('admin');
     assert.equal(resolved.status, 200);
     assert.equal(resolved.body.booking.version, expectedVersion + 1);
+    const resolvedAbsence = resolved.body.booking.passengerAbsence;
+    assert.deepEqual(await founderAbsence(), {
+      reportedAt: resolvedAbsence.reportedAt,
+      resolution: { decision, at: resolvedAbsence.resolution.at },
+    });
     const replay = await review('admin');
     assert.equal(replay.body.replayed, true);
     assert.equal(replay.body.operation.id, resolved.body.operation.id);

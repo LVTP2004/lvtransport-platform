@@ -16,6 +16,7 @@ const source = name => JSON.stringify(path.join(root, name));
 const bundle = await build({ stdin: { contents: `
 export { createBookingFlowService } from ${source('apps/api/src/modules/bookings/service.ts')};
 export { createNewBookingNotifier } from ${source('apps/api/src/modules/bookings/new-booking-notification.ts')};
+export { createSmsAlertDelivery, usesRecoverableSms } from ${source('apps/api/src/modules/bookings/sms-alert-delivery.ts')};
 export { createBookingOperations } from ${source('apps/api/src/modules/bookings/operations.ts')};
 export { FileBookingRepository } from ${source('apps/api/src/modules/bookings/repository.ts')};
 export { publicRateLimit } from ${source('apps/api/src/routes/v1/public-rate-limit.ts')};
@@ -405,4 +406,41 @@ test('public limiter bounds total budget and resets after its fixed window', () 
   assert.equal(decision('client-c'), 429);
   tick += 60_000;
   assert.equal(decision('client-a'), 200);
+});
+
+test('SMS delivery survives outage and restart without re-queuing the booking', async t => {
+  const f = await fixture(t);
+  const m = load();
+  const endpoint = 'http://127.0.0.1:1234/webhook/lvtp-new-booking-sms';
+  assert.equal(m.usesRecoverableSms(endpoint), true);
+  assert.equal(m.usesRecoverableSms(endpoint.replace('sms', 'telegram')), false);
+  const repository = new m.FileBookingRepository(f.filename);
+  const service = m.createBookingFlowService(repository, () => {}, undefined, true);
+  const api = await http(t, m, service);
+  const created = await api.create(payload, 'synthetic-sms-recovery');
+  assert.equal(created.status, 201);
+  const { booking } = await created.json();
+  assert.deepEqual(Object.values(repository.snapshot().pendingSmsAlerts), [
+    { referenceCode: booking.referenceCode, scheduleAt: '2030-01-01T12:00:00.000Z' },
+  ]);
+  let status = 503;
+  const attempts = [];
+  const notify = m.createNewBookingNotifier({
+    LVTP_N8N_BOOKING_WEBHOOK_URL: endpoint,
+    LVTP_N8N_BOOKING_WEBHOOK_TOKEN: 'synthetic-test-token',
+  }, async (_url, options) => {
+    attempts.push(JSON.parse(options.body));
+    return new Response(null, { status });
+  });
+  await assert.rejects(m.createSmsAlertDelivery(repository, notify), /not acknowledged/);
+  const restarted = new m.FileBookingRepository(f.filename);
+  assert.equal(Object.keys(restarted.snapshot().pendingSmsAlerts).length, 1);
+  status = 204;
+  const recovered = m.createSmsAlertDelivery(restarted, notify);
+  await Promise.all([recovered(), recovered()]);
+  assert.equal((await api.create(payload, 'synthetic-sms-recovery')).status, 201);
+  await recovered();
+  assert.equal(Object.keys(restarted.snapshot().pendingSmsAlerts).length, 0);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0], attempts[1]);
 });

@@ -196,3 +196,46 @@ test('MONI chat discards an interrupted reply and leaves it out of the retry his
   assert.match(historyReply.content, /De gepubliceerde prijsindicatie voor Zaventem/);
   assert.ok(!historyReply.content.includes(partial));
 });
+
+test('MONI takes reference and status questions to verified tracking without sending them to chat', async () => {
+  const calls = [];
+  const assistant = mountClient(async (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith('/tracking/booking/00427')) {
+      return Response.json({success:true, booking:{referenceCode:'00427',status:'completed'}});
+    }
+    return Response.json({reply:'Waar wilt u worden opgehaald?'});
+  });
+  await assistant.send('Is mijn reservering bevestigd?');
+  assert.equal(assistant.render().filter(node => node?.type === 'form').length, 2);
+  assert.equal(calls.length, 0);
+  await assistant.send('My booking number is 00427');
+  await assistant.send('status 00427');
+  assert.equal(calls.length, 0);
+  assert.ok(assistant.render().some(node => node?.type === 'input' && node.props.value === '00427'));
+  const tracking = assistant.render().filter(node=>node?.type==='form').at(-1);
+  await tracking.props.onSubmit({preventDefault() {}});
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/tracking\/booking\/00427$/);
+  assert.ok(assistant.render().some(node=>typeof node==='string' && /00427:.*Afgerond/.test(node)));
+  await assistant.send('Prijs naar Zaventem');
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/moni\/ride\/chat$/);
+  assert.doesNotMatch(calls[1].options.body, /00427|reservering bevestigd/);
+});
+
+test('MONI offers official help for a complaint without sharing it with chat', async () => {
+  const calls = [];
+  const assistant = mountClient(async (url, options) => {
+    calls.push({url, options});
+    return Response.json({reply:'Waar wilt u worden opgehaald?'});
+  });
+  await assistant.send('Ik heb een klacht over reservering 00427');
+  assert.equal(calls.length, 0);
+  assert.ok(assistant.render().some(node =>
+    node?.type === 'button' && node.props.children === 'Hulp bij uw rit' && node.props['aria-expanded']));
+  assert.ok(assistant.render().some(node => node?.type?.name === 'RideSupport' && !node.props.referenceCode));
+  await assistant.send('Prijs naar Zaventem');
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(calls[0].options.body, /00427|klacht/);
+});

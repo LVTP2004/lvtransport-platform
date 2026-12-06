@@ -46,89 +46,64 @@ const EARTH_RADIUS_METERS = 6_371_000;
 
 const toRadians = (value: number): number => (value * Math.PI) / 180;
 
-const haversineDistanceMeters = (from: Coordinate, to: Coordinate): number => {
-  const dLat = toRadians(to.lat - from.lat);
-  const dLng = toRadians(to.lng - from.lng);
-  const fromLat = toRadians(from.lat);
-  const toLat = toRadians(to.lat);
+const isCoordinate = ({ lat, lng }: Coordinate): boolean =>
+  Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lng) && Math.abs(lng) <= 180;
 
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(fromLat) * Math.cos(toLat) * Math.sin(dLng / 2) ** 2;
-
-  return EARTH_RADIUS_METERS * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-};
-
-const calculatePolylineLengthMeters = (polyline: Coordinate[]): number => {
-  if (polyline.length < 2) {
-    return 0;
-  }
-
+function projectSegment(segment: TripRouteSegment, coordinate: Coordinate) {
+  if (segment.polyline.length < 2 || !segment.polyline.every(isCoordinate)) return;
+  const longitudeScale = Math.cos(toRadians(coordinate.lat));
+  const relative = ({ lat, lng }: Coordinate) => ({
+    x: toRadians(((lng - coordinate.lng + 540) % 360) - 180) * longitudeScale * EARTH_RADIUS_METERS,
+    y: toRadians(lat - coordinate.lat) * EARTH_RADIUS_METERS,
+  });
+  let closestDistance = Infinity;
+  let distanceAtClosestPoint = 0;
   let length = 0;
-
-  for (let i = 1; i < polyline.length; i += 1) {
-    length += haversineDistanceMeters(polyline[i - 1], polyline[i]);
-  }
-
-  return length;
-};
-
-const estimateSegmentProgress = (segment: TripRouteSegment, driverCoordinate: Coordinate): number => {
-  if (segment.polyline.length === 0) {
-    return 0;
-  }
-
-  const projectedDistance = Math.min(
-    ...segment.polyline.map((point) => haversineDistanceMeters(point, driverCoordinate)),
-  );
-
-  const segmentLength = segment.distanceMeters || calculatePolylineLengthMeters(segment.polyline);
-  if (segmentLength <= 0) {
-    return 0;
-  }
-
-  const localProgress = 1 - Math.min(projectedDistance / Math.max(segmentLength * 0.2, 25), 1);
-  return Math.max(0, Math.min(localProgress, 1));
-};
-
-const estimateRouteProgress = (route: TripRouteModel, driverCoordinate: Coordinate): RouteProgressEstimate => {
-  const indexedSegments = route.segments.map((segment) => ({
-    segment,
-    progress: estimateSegmentProgress(segment, driverCoordinate),
-  }));
-
-  const current = indexedSegments.reduce((best, item) =>
-    item.progress > best.progress ? item : best,
-  );
-
-  const completedDistanceMeters = route.segments.reduce((total, segment) => {
-    if (segment.id === current.segment.id) {
-      return total + segment.distanceMeters * current.progress;
+  let previous = relative(segment.polyline[0]);
+  for (const point of segment.polyline.slice(1)) {
+    const next = relative(point);
+    const dx = next.x - previous.x;
+    const dy = next.y - previous.y;
+    const squaredLength = dx * dx + dy * dy;
+    if (squaredLength > 0) {
+      const along = Math.max(0, Math.min(1, -(previous.x * dx + previous.y * dy) / squaredLength));
+      const distance = Math.hypot(previous.x + dx * along, previous.y + dy * along);
+      const edgeLength = Math.sqrt(squaredLength);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        distanceAtClosestPoint = length + edgeLength * along;
+      }
+      length += edgeLength;
     }
+    previous = next;
+  }
+  if (length > 0) return { distance: closestDistance, fraction: distanceAtClosestPoint / length };
+}
 
-    if (route.segments.findIndex((candidate) => candidate.id === segment.id) <
-      route.segments.findIndex((candidate) => candidate.id === current.segment.id)) {
-      return total + segment.distanceMeters;
+function estimateRouteProgress(route: TripRouteModel, coordinate: Coordinate): RouteProgressEstimate | undefined {
+  if (!isCoordinate(coordinate) || !Number.isFinite(route.totalDistanceMeters) || route.totalDistanceMeters <= 0) return;
+  let closestDistance = 25;
+  let progress: RouteProgressEstimate | undefined;
+  let priorDistance = 0;
+  for (const segment of route.segments) {
+    if (!Number.isFinite(segment.distanceMeters) || segment.distanceMeters < 0) return;
+    const point = projectSegment(segment, coordinate);
+    if (point && point.distance < closestDistance) {
+      closestDistance = point.distance;
+      const completedDistanceMeters = Math.min(route.totalDistanceMeters, priorDistance + segment.distanceMeters * point.fraction);
+      progress = {
+        completedDistanceMeters,
+        remainingDistanceMeters: route.totalDistanceMeters - completedDistanceMeters,
+        completionRatio: completedDistanceMeters / route.totalDistanceMeters,
+        currentSegmentId: segment.id,
+      };
     }
-
-    return total;
-  }, 0);
-
-  const boundedCompletedDistance = Math.max(0, Math.min(completedDistanceMeters, route.totalDistanceMeters));
-  const remainingDistanceMeters = Math.max(route.totalDistanceMeters - boundedCompletedDistance, 0);
-
-  return {
-    completedDistanceMeters: boundedCompletedDistance,
-    remainingDistanceMeters,
-    completionRatio: route.totalDistanceMeters > 0 ? boundedCompletedDistance / route.totalDistanceMeters : 0,
-    currentSegmentId: current.segment.id,
-  };
-};
+    priorDistance += segment.distanceMeters;
+  }
+  return progress;
+}
 
 const toKphFromMetersPerSecond = (value: number): number => value * 3.6;
-
-const resolveTelemetryAgeMs = (telemetryObservedAt: string): number =>
-  Math.max(0, Date.now() - new Date(telemetryObservedAt).getTime());
 
 export const defaultEtaCalculator: EtaCalculator = {
   calculate: ({
@@ -139,44 +114,43 @@ export const defaultEtaCalculator: EtaCalculator = {
     trafficMultiplier = 1,
     minimumOperationalSpeedKph = 8,
   }) => {
-    const progress = estimateRouteProgress(route, driver.coordinate);
-    const telemetryAgeMs = resolveTelemetryAgeMs(telemetry.observedAt);
-    const staleTelemetry = telemetryAgeMs > staleAfterMs;
-
-    const derivedSpeedKph = driver.speedKph ?? telemetry.speedKph ??
-      toKphFromMetersPerSecond(route.totalDistanceMeters / Math.max(route.totalDurationSeconds, 1));
+    const now = Date.now();
+    const telemetryAgeMs = now - Date.parse(telemetry.observedAt);
+    const staleTelemetry = !Number.isFinite(telemetryAgeMs) || telemetryAgeMs < 0 || telemetryAgeMs > staleAfterMs;
+    const observedProgress = !staleTelemetry && driver.status !== 'offline'
+      ? estimateRouteProgress(route, telemetry.coordinate)
+      : undefined;
+    const progress = observedProgress ?? {
+      completedDistanceMeters: 0,
+      remainingDistanceMeters: Number.isFinite(route.totalDistanceMeters) ? Math.max(route.totalDistanceMeters, 0) : 0,
+      completionRatio: 0,
+    };
+    const reportedSpeedKph = driver.speedKph ?? telemetry.speedKph;
+    const hasReportedSpeed = typeof reportedSpeedKph === 'number' && Number.isFinite(reportedSpeedKph) && reportedSpeedKph > 0;
+    const routeSpeedKph = Number.isFinite(route.totalDurationSeconds) && route.totalDurationSeconds > 0
+      ? toKphFromMetersPerSecond(route.totalDistanceMeters / route.totalDurationSeconds)
+      : NaN;
+    const derivedSpeedKph = hasReportedSpeed ? reportedSpeedKph : routeSpeedKph;
     const effectiveSpeedKph = Math.max(derivedSpeedKph / Math.max(trafficMultiplier, 0.4), minimumOperationalSpeedKph);
-
-    if (staleTelemetry) {
-      return {
-        etaSeconds: undefined,
-        progress,
-        diagnostics: {
-          telemetryAgeMs,
-          staleTelemetry,
-          effectiveSpeedKph,
-          fallbackToRouteDuration: false,
-        },
-      };
+    const diagnostics = {
+      telemetryAgeMs,
+      staleTelemetry,
+      effectiveSpeedKph: Number.isFinite(effectiveSpeedKph) ? effectiveSpeedKph : 0,
+      fallbackToRouteDuration: false,
+    };
+    if (!observedProgress || !Number.isFinite(effectiveSpeedKph) || effectiveSpeedKph <= 0) {
+      return { progress, diagnostics };
     }
-
-    const remainingKm = progress.remainingDistanceMeters / 1000;
-    const etaFromSpeedSeconds = Math.round((remainingKm / effectiveSpeedKph) * 3600);
-    const fallbackEtaSeconds = Math.round(route.totalDurationSeconds * (1 - progress.completionRatio) * trafficMultiplier);
-
-    const etaSeconds = Number.isFinite(etaFromSpeedSeconds) && etaFromSpeedSeconds > 0
-      ? etaFromSpeedSeconds
-      : Math.max(fallbackEtaSeconds, 0);
-
+    const etaSeconds = Math.round(progress.remainingDistanceMeters * 3.6 / effectiveSpeedKph);
+    const arrival = new Date(now + etaSeconds * 1000);
+    if (!Number.isFinite(arrival.getTime())) return { progress, diagnostics };
     return {
       etaSeconds,
       progress,
       diagnostics: {
-        telemetryAgeMs,
-        staleTelemetry,
-        effectiveSpeedKph,
-        fallbackToRouteDuration: etaSeconds === fallbackEtaSeconds,
-        estimatedArrivalAt: new Date(Date.now() + etaSeconds * 1000).toISOString(),
+        ...diagnostics,
+        fallbackToRouteDuration: !hasReportedSpeed,
+        estimatedArrivalAt: arrival.toISOString(),
       },
     };
   },

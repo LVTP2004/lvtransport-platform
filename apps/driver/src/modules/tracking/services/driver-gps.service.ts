@@ -24,25 +24,24 @@ const distanceMeters = (a: GpsSnapshot, b: GpsSnapshot) => {
 export const createDriverGpsService = (options: DriverGpsOptions = {}) => {
   const minUpdateMs = options.minUpdateMs ?? 8000;
   const minDistanceMeters = options.minDistanceMeters ?? 20;
-  let watchId: number | null = null;
-  let lastSent: GpsSnapshot | null = null;
-
-  const shouldSend = (snapshot: GpsSnapshot) => {
-    if (!lastSent) return true;
-    const dt = new Date(snapshot.capturedAt).getTime() - new Date(lastSent.capturedAt).getTime();
-    if (dt >= minUpdateMs) return true;
-    return distanceMeters(lastSent, snapshot) >= minDistanceMeters;
+  let stopWatch: (() => void) | undefined;
+  const stop = () => {
+    stopWatch?.();
+    stopWatch = undefined;
   };
 
   return {
     start(onSnapshot: (snapshot: GpsSnapshot) => void, onError: (message: string, fatal: boolean) => void) {
-      if (!navigator.geolocation) {
+      stop();
+      const geolocation = navigator.geolocation;
+      if (!geolocation) {
         onError('Dit apparaat kan geen GPS-locatie delen.', true);
         return;
       }
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-      lastSent = null;
-      watchId = navigator.geolocation.watchPosition((position) => {
+      let active = true;
+      let lastSent: GpsSnapshot | undefined;
+      const watchId = geolocation.watchPosition((position) => {
+        if (!active) return;
         const snapshot: GpsSnapshot = {
           lat: position.coords.latitude,
           lng: position.coords.longitude,
@@ -51,17 +50,22 @@ export const createDriverGpsService = (options: DriverGpsOptions = {}) => {
           speed: position.coords.speed ?? undefined,
           capturedAt: new Date(position.timestamp).toISOString()
         };
-        if (!shouldSend(snapshot)) return;
+        if (lastSent) {
+          const elapsed = position.timestamp - Date.parse(lastSent.capturedAt);
+          if (elapsed < minUpdateMs && distanceMeters(lastSent, snapshot) < minDistanceMeters) return;
+        }
         lastSent = snapshot;
         onSnapshot(snapshot);
       }, (error) => {
+        if (!active) return;
         const denied = error.code === error.PERMISSION_DENIED;
         onError(denied ? 'Locatietoegang is geweigerd. Delen is gestopt.' : 'Wachten op een nieuwe GPS-positie.', denied);
       }, { enableHighAccuracy: true, maximumAge: 4000, timeout: 12000 });
+      stopWatch = () => {
+        active = false;
+        geolocation.clearWatch(watchId);
+      };
     },
-    stop() {
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-      watchId = null;
-    }
+    stop
   };
 };
