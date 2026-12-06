@@ -1056,3 +1056,55 @@ un correo como verificado. La aceptación de Drive en el Fossibot sigue
 pendiente hasta disponer de una identidad Firebase staging con permiso de
 escritura autorizado para esta alta, enviar el flujo de verificación y
 completar el acceso en la app instalada. Producción no se tocó.
+
+### Plan A–Z · inventario B y regresiones E/F/I · 06-12-2026
+
+El inventario MONI de solo lectura (recibo `67d2c227bd15ccac5d050c78b0318f6b`)
+confirmó Minisforum, Aspire y Viviana accesibles. Minisforum tiene Ethernet
+activo en `enp196s0`, Tailscale `Running` y sus servicios MONI activos. F109,
+Aspire, Viviana y VPS aparecieron online; Galaxy no. El WebAPK F109
+`org.chromium.webapk.aca27a7c486cdc402_v2` está instalado (versión 2), el
+dispositivo responde por ADB y conserva `host-27 tcp:44224 tcp:44224`. La API
+de staging respondió `/health` y `/api/v1/health/readiness` 200; Checkout
+indica Stripe test y `emailCode:true`.
+
+Ollama respondió en Minisforum, Aspire y Viviana con diez modelos instalados
+en cada nodo y Devstral disponible; la inferencia no se probó. El resumen de
+nodos fue `PARTIAL`: Aspire/Viviana no tienen servicios MONI locales
+registrados en el perfil y varios probes de peers expiraron por límite de
+salida o tiempo. La revisión de perfiles de nodo sigue pendiente; no se
+intentó reparar su red ni tocar Galaxy.
+
+En E, pasaron 39 pruebas HTTP de reservas y operaciones: idempotencia,
+persistencia tras reinicio, asignación, cancelación, expiración, ausencia,
+seguimiento, GPS, avisos y separación de roles. En F, pasaron 38 pruebas de
+fronteras de autenticación, Founder, Drive/Tower, navegación y accesibilidad.
+En I, las pruebas aisladas de email-code pasaron; la operación real de alta
+Driver quedó denegada con `auth/insufficient-permission`, así que no se
+considera habilitada la identidad ni realizada entrega por buzón.
+
+La tarea D no produjo evidencia visual nueva en este paso porque el F109 no
+estaba en la LV WebAPK y tenía una llamada activa; no se interactuó con el
+teléfono. Mantener como evidencia anterior Ride, Control Tower y Founder
+sobre 69995. D/G requieren reanudar acceptance cuando el Fossibot esté
+disponible; H requiere que Galaxy vuelva online.
+
+En E pasaron 39 pruebas HTTP de operaciones y del ciclo integrado. En F
+pasaron 38 pruebas de auth, Founder, Drive/Tower, accesibilidad y rutas. En J
+pasaron 19 simulaciones de Checkout/pagos más cinco de persistencia y
+seguridad del servidor de staging. Incluyeron autorización, webhook firmado,
+captura una sola vez, liberación idempotente, conciliación tras reinicio y
+reembolso simulado; no se usó Stripe real.
+
+En S, la suite completa `tests/*.test.mjs` pasó 155/155, incluidos los
+recorridos de portal, MONI Ride, soporte, permisos, avisos y readiness. Las
+19 pruebas TypeScript de Checkout/pagos también pasaron. API typecheck/build
+pasaron. Esto cubre simulación automatizada, no sustituye la acceptance en
+las apps LV instaladas.
+
+S queda verificada técnicamente, con aceptación móvil pendiente. O/P/R
+esperan decisiones de lanzamiento Q; K/M requieren una segunda identidad
+financiera. I/L/N/Drive requieren identidad Firebase de staging con permiso
+de escritura y verificación por correo. D/G esperan el uso seguro del F109;
+H espera que Galaxy vuelva online. No publicar producción ni ejecutar pagos
+reales.
