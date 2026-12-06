@@ -1024,3 +1024,27 @@ autorización, completó el viaje y mostró un recibo por una sola captura.
 Control Tower mostró la liquidación correspondiente. Las pruebas
 también rechazaron destinos no autorizados y verificaron el retorno
 en éxito y cancelación. No se usó Stripe real en este ensayo.
+
+### Corrección del endpoint readiness en staging · 06-12-2026
+
+El servidor aislado de Recorrido exponía `/health`, pero no
+`/api/v1/health/readiness`; por eso las verificaciones de readiness daban
+404. Añadí la ruta de staging con la sonda de Auth Firebase por UID sintético
+y lectura de la persistencia existente. La respuesta identifica el entorno de
+staging, desactiva caché y devuelve 503 si falta una dependencia. La sonda no
+crea ni modifica cuentas o reservas.
+
+La prueba HTTP de staging verifica readiness 200, las dependencias, el UID
+sintético y `Cache-Control: no-store`; también verifica 503 cuando falta la
+persistencia. Pasaron las cinco pruebas de `tests/staging-checkout-auth.test.mjs`
+y el typecheck de API. Aún falta empaquetar y activar este cambio en Recorrido.
+
+La sesión actual no dispone de Firebase CLI ni de conexión SSH a Minisforum
+(el sandbox rechazó el socket); tampoco expone un conector Firebase. Por eso
+no pude verificar una credencial autorizada de escritura para crear o activar
+`leo.vargas@outlook.be` en el proyecto de staging. No se cambió ninguna cuenta,
+no se envió un código y no se tocó producción. Siguiente paso: recuperar el
+acceso al gestor de Firebase staging en Minisforum, crear/verificar solo la
+cuenta Driver indicada con `role=driver` y `status=active` sin marcar correo
+como verificado hasta que su propietario complete la verificación, y volver
+a aceptar Drive desde la app instalada.
