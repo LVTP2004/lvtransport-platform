@@ -29,7 +29,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.sha }}
           SPEC_GUARD_OWNER_ID: '280932462'
-          SPEC_GUARD_ALLOWED_SIGNERS: ${{ secrets.SPEC_GUARD_ALLOWED_SIGNERS }}
+          SPEC_GUARD_ALLOWED_SIGNERS: ${{ secrets.SPEC_GUARD_SIGNERS }}
         run: |
           current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
           if [[ "$current_head" != "$PR_HEAD" ]]; then
