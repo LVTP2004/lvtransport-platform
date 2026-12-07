@@ -1108,3 +1108,56 @@ financiera. I/L/N/Drive requieren identidad Firebase de staging con permiso
 de escritura y verificación por correo. D/G esperan el uso seguro del F109;
 H espera que Galaxy vuelva online. No publicar producción ni ejecutar pagos
 reales.
+
+### Drive autenticado y cierre seguro de respuestas pendientes · 07-12-2026
+
+La cuenta Drive autorizada completó entrega y canje de correo en staging.
+En el F109, dentro de la WebAPK LV asociada a lvtransport.be, Recorrido
+mostró la portada aprobada y posteriormente «Operational access verified
+by the server.». La sesión seguía activa a las 21:42 UTC. No se almacenaron
+códigos ni tokens. Esta evidencia supera el bloqueo histórico de cuenta
+Driver ausente para esa identidad; no certifica el resto de portales.
+
+La app muestra «Geen aanvraag» y ningún viaje asignado. GPS físico sigue
+pendiente de habilitación válida de conductor/vehículo y viaje de staging.
+Se solicitaron los datos reales; no se inventaron fechas ni se concedieron
+permisos. El trabajo visual continúa pausado.
+
+Se verificó el candidato exacto del PR #472:
+`0d572fa90be73e9c7f5b614e96306fb905e3b3f5`, árbol
+`6732b9fc15be6b8fe3f70de5c4af894a06e3e6a0`, en copia aislada
+`/tmp/lvtp-gps-audit-20261207`. Las 47 pruebas de GPS, operación HTTP y
+cliente pasaron. Cubren recuperación de errores GPS temporales, rechazo
+de conductor no asignado, ocultación de ubicación caducada y sesiones de
+compartición antiguas; son pruebas sintéticas, no un trayecto físico.
+
+Se reprodujeron dos fallos del cliente: una respuesta cuyo cuerpo llegaba
+después del logout o de otro HTTP 401 todavía devolvía datos operativos.
+El cliente ahora comprueba de nuevo el cierre tras leer el cuerpo, antes
+de devolver datos o registrar presencia/GPS. Las dos regresiones fallaron
+antes y pasaron después. No cambia endpoints ni permisos del servidor.
+
+Validación: 62 pruebas enfocadas de autenticación/operaciones/GPS pasaron;
+al añadir la regresión ya verificada de caducidad, intentos y revocación del
+código, la suite de correo pasó 4/4 (63 casos distintos entre esas suites).
+Typecheck y build de API, Web, Admin, Driver y Business pasaron con el
+verificador de snapshots; manifiesto local
+`/tmp/lvtp-source-build-3ob0diju/manifest.json`. Un intento directo con el
+compilador raíz se detuvo por TS5101; el verificador usa las herramientas
+existentes de cada aplicación y pasó sin modificar dependencias/configuración.
+
+Archivos de esta entrega:
+- `packages/auth/src/services/operations-client.ts`: descartar respuestas
+  tardías después del cierre de sesión.
+- `tests/operations-client.test.mjs`: regresiones de logout/revocación durante
+  lectura del cuerpo.
+- `tests/auth-session-http.test.mjs`: caducidad, agotamiento de intentos,
+  revocación y separación de portales del código.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: evidencia,
+  dependencias y continuidad.
+
+Sin cambios de infraestructura, roles, credenciales, variables de entorno,
+dependencias o diseño. Sin sustitución de API por comportamiento ficticio.
+Pendiente de revisión/integración y aceptación en la app; no desplegado.
+Siguiente acción independiente: comprobar el estado de CI del candidato;
+la prueba física de GPS espera la habilitación y el viaje indicados.

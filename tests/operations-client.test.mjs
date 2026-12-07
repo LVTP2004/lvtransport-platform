@@ -237,3 +237,42 @@ test('failed GPS stop does not skip availability withdrawal or local sign-out', 
   assert.deepEqual(calls, ['available', 'stop-gps', 'unavailable', 'signout']);
   await assert.rejects(client.request('/operations/bookings'), error => error.code === 'SESSION_CLOSED');
 });
+
+test('a response body arriving after logout cannot return operational data', async () => {
+  let releaseBody, readingBody;
+  const bodyStarted = new Promise(resolve => { readingBody = resolve; });
+  const client = new VerifiedOperationsClient(provider(), 'https://synthetic.invalid/api/v1', 'driver', async () => ({
+    ok: true, status: 200,
+    json() {
+      readingBody();
+      return new Promise(resolve => { releaseBody = resolve; });
+    },
+  }));
+  const pending = client.request('/operations/bookings');
+  await bodyStarted;
+  await client.disconnect();
+  const rejected = assert.rejects(pending, { code: 'SESSION_CLOSED' });
+  releaseBody({ success: true, bookings: [{ id: 'synthetic-private-booking' }] });
+  await rejected;
+});
+
+test('session revocation also rejects an earlier response still reading its body', async () => {
+  let releaseBody, readingBody, signedOut = 0;
+  const bodyStarted = new Promise(resolve => { readingBody = resolve; });
+  const p = provider();
+  p.signOut = async () => { signedOut++; };
+  const client = new VerifiedOperationsClient(p, 'https://synthetic.invalid/api/v1', 'driver', async url => {
+    if (url.endsWith('/auth/session')) return response({ success: false }, 401);
+    return { ok: true, status: 200, json() {
+      readingBody();
+      return new Promise(resolve => { releaseBody = resolve; });
+    } };
+  });
+  const pending = client.request('/operations/bookings');
+  await bodyStarted;
+  await assert.rejects(client.verifySession());
+  assert.equal(signedOut, 1);
+  const rejected = assert.rejects(pending, { code: 'SESSION_CLOSED' });
+  releaseBody({ success: true, bookings: [{ id: 'synthetic-private-booking' }] });
+  await rejected;
+});
