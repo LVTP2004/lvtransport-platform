@@ -701,3 +701,52 @@ test('changing the fare expires an unpaid Checkout link instead of allowing stal
   assert.equal((await app.call(customer, 'customer', accepts(4000, 2))).status, 200);
   assert.equal(f.sessions.at(-1)?.amount_total, 4000);
 });
+
+for (const finalState of ['completed', 'cancelled'] as const) {
+  test(`background reconciliation settles a ${finalState} ride without a customer return or webhook`, async t => {
+    const f = await fixture(t);
+    function restart() {
+      const interval = t.mock.method(globalThis, 'setInterval', (_sweep: () => Promise<void>) => ({ unref() {} }));
+      try {
+        const call = dispatch(f.createApp());
+        assert.equal(interval.mock.calls.length, 1);
+        const [sweep, delay] = interval.mock.calls[0].arguments;
+        assert.equal(delay, 5000);
+        return { call, sweep };
+      } finally { interval.mock.restore(); }
+    }
+    const initial = restart();
+    assert.equal((await initial.call(confirm, 'admin', {})).status, 200);
+    assert.equal((await initial.call(customer, 'customer', accepts(3525, 1))).status, 200);
+    f.authorize(0);
+    await initial.sweep();
+    assert.deepEqual(f.writes.map(write => write.operation), ['sessions']);
+
+    // The customer closes Ride. Only the persisted trip state and worker change.
+    await f.setRide(finalState);
+    const recovered = restart();
+    await recovered.sweep();
+    const action = finalState === 'completed' ? 'capture' : 'cancel';
+    assert.deepEqual(f.writes.map(write => write.operation), ['sessions', action]);
+    assert.equal(f.sessions[0].payment_intent?.amount_received, finalState === 'completed' ? 3525 : 0);
+    await recovered.sweep();
+    const restartedAgain = restart();
+    await restartedAgain.sweep();
+    assert.deepEqual(f.writes.map(write => write.operation), ['sessions', action]);
+
+    const founder = await restartedAgain.call('/operations/staging-checkout/finance', 'founder');
+    assert.equal(founder.status, 200);
+    assert.deepEqual(founder.body.totals, {
+      capturedMinor: finalState === 'completed' ? 3525 : 0,
+      refundedMinor: 0,
+      netMinor: finalState === 'completed' ? 3525 : 0,
+    });
+    // Reopening Ride observes the settled state without another provider mutation.
+    const returned = await restartedAgain.call(customer, 'customer');
+    assert.deepEqual(returned.body.payment, {
+      status: finalState === 'completed' ? 'captured' : 'released', amountMinor: 3525, revision: 1,
+      ...(finalState === 'completed' ? { receipt: 'pi_1' } : {}),
+    });
+    assert.deepEqual(f.writes.map(write => write.operation), ['sessions', action]);
+  });
+}
