@@ -13,12 +13,57 @@ const result = await build({
   stdin: { resolveDir: root, contents: `
     export { createAuthSessionRoutes } from './apps/api/src/routes/v1/auth-session.routes.ts';
     export { createFirebaseEmailCodeService } from './apps/api/src/auth/services/email-code.service.ts';
+    export { createEmailCodeService } from './apps/api/src/auth/services/email-code.service.ts';
   ` },
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['express'],
 });
 const module = { exports: {} };
 new Function('require', 'module', 'exports', result.outputFiles[0].text)(apiRequire, module, module.exports);
 const express = apiRequire('express');
+
+test('email codes expire, enforce attempt limits and recheck revoked driver access before minting', async () => {
+  let now = 1_000_000;
+  let deliveredCode;
+  let minted = 0;
+  const account = { uid: 'synthetic-driver', email: 'driver@example.invalid', emailVerified: true,
+    disabled: false, role: 'driver', status: 'active' };
+  const service = module.exports.createEmailCodeService({
+    signingKey: randomBytes(32),
+    async lookup() { return account; },
+    async send(_email, code) { deliveredCode = code; },
+    async mintSession() { minted++; return 'synthetic-session'; },
+  }, () => now);
+  const issue = async () => {
+    const challenge = service.issue(account.email, 'driver');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(deliveredCode, /^\d{6}$/);
+    return challenge;
+  };
+  const expired = await issue();
+  now += 5 * 60_000;
+  assert.equal(await service.redeem(account.email, 'driver', expired, deliveredCode), undefined);
+
+  const exhausted = await issue();
+  const correct = deliveredCode;
+  const wrong = correct === '000000' ? '000001' : '000000';
+  for (let attempt = 0; attempt < 5; attempt++) {
+    assert.equal(await service.redeem(account.email, 'driver', exhausted, wrong), undefined);
+  }
+  assert.equal(await service.redeem(account.email, 'driver', exhausted, correct), undefined);
+
+  now += 60_000;
+  const revoked = await issue();
+  account.status = 'suspended';
+  assert.equal(await service.redeem(account.email, 'driver', revoked, deliveredCode), undefined);
+  assert.equal(minted, 0);
+
+  account.status = 'active';
+  now += 60_000;
+  const valid = await issue();
+  assert.equal(await service.redeem(account.email, 'founder', valid, deliveredCode), undefined);
+  assert.equal(await service.redeem(account.email, 'driver', valid, deliveredCode), 'synthetic-session');
+  assert.equal(minted, 1);
+});
 
 test('HTTP session endpoint requires verified identity and never returns the bearer', async () => {
   const app = express();

@@ -134,6 +134,8 @@ export class VerifiedOperationsClient {
     }
     let body: any;
     try { body = await response.json(); } catch { throw new OperationsRequestError('INVALID_API_RESPONSE', response.status); }
+    // Logout or another request's 401 can close the session while this body streams.
+    if (this.closed) throw new OperationsRequestError('SESSION_CLOSED', 401);
     if (!response.ok || body?.success !== true) {
       throw new OperationsRequestError(typeof body?.code === 'string' ? body.code : 'REQUEST_FAILED', response.status);
     }

@@ -1108,3 +1108,187 @@ financiera. I/L/N/Drive requieren identidad Firebase de staging con permiso
 de escritura y verificación por correo. D/G esperan el uso seguro del F109;
 H espera que Galaxy vuelva online. No publicar producción ni ejecutar pagos
 reales.
+
+### Drive autenticado y cierre seguro de respuestas pendientes · 07-12-2026
+
+La cuenta Drive autorizada completó entrega y canje de correo en staging.
+En el F109, dentro de la WebAPK LV asociada a lvtransport.be, Recorrido
+mostró la portada aprobada y posteriormente «Operational access verified
+by the server.». La sesión seguía activa a las 21:42 UTC. No se almacenaron
+códigos ni tokens. Esta evidencia supera el bloqueo histórico de cuenta
+Driver ausente para esa identidad; no certifica el resto de portales.
+
+La app muestra «Geen aanvraag» y ningún viaje asignado. GPS físico sigue
+pendiente de habilitación válida de conductor/vehículo y viaje de staging.
+Se solicitaron los datos reales; no se inventaron fechas ni se concedieron
+permisos. El trabajo visual continúa pausado.
+
+Se verificó el candidato exacto del PR #472:
+`0d572fa90be73e9c7f5b614e96306fb905e3b3f5`, árbol
+`6732b9fc15be6b8fe3f70de5c4af894a06e3e6a0`, en copia aislada
+`/tmp/lvtp-gps-audit-20261207`. Las 47 pruebas de GPS, operación HTTP y
+cliente pasaron. Cubren recuperación de errores GPS temporales, rechazo
+de conductor no asignado, ocultación de ubicación caducada y sesiones de
+compartición antiguas; son pruebas sintéticas, no un trayecto físico.
+
+Se reprodujeron dos fallos del cliente: una respuesta cuyo cuerpo llegaba
+después del logout o de otro HTTP 401 todavía devolvía datos operativos.
+El cliente ahora comprueba de nuevo el cierre tras leer el cuerpo, antes
+de devolver datos o registrar presencia/GPS. Las dos regresiones fallaron
+antes y pasaron después. No cambia endpoints ni permisos del servidor.
+
+Validación: 62 pruebas enfocadas de autenticación/operaciones/GPS pasaron;
+al añadir la regresión ya verificada de caducidad, intentos y revocación del
+código, la suite de correo pasó 4/4 (63 casos distintos entre esas suites).
+Typecheck y build de API, Web, Admin, Driver y Business pasaron con el
+verificador de snapshots; manifiesto local
+`/tmp/lvtp-source-build-3ob0diju/manifest.json`. Un intento directo con el
+compilador raíz se detuvo por TS5101; el verificador usa las herramientas
+existentes de cada aplicación y pasó sin modificar dependencias/configuración.
+
+Archivos de esta entrega:
+- `packages/auth/src/services/operations-client.ts`: descartar respuestas
+  tardías después del cierre de sesión.
+- `tests/operations-client.test.mjs`: regresiones de logout/revocación durante
+  lectura del cuerpo.
+- `tests/auth-session-http.test.mjs`: caducidad, agotamiento de intentos,
+  revocación y separación de portales del código.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: evidencia,
+  dependencias y continuidad.
+
+Sin cambios de infraestructura, roles, credenciales, variables de entorno,
+dependencias o diseño. Sin sustitución de API por comportamiento ficticio.
+Pendiente de revisión/integración y aceptación en la app; no desplegado.
+Siguiente acción independiente: comprobar el estado de CI del candidato;
+la prueba física de GPS espera la habilitación y el viaje indicados.
+
+### T · Recuperación de código comprobada e inventario VPS · 07-12-2026
+
+El PR #473 (`8ef568b834f63319ce5dc7e6f344e0f78ba99bd0`) completó
+las dos ejecuciones GitHub `validate-web-build` con success. Sigue en borrador
+y sin merge/despliegue.
+
+En una copia aislada de #472 se reprodujeron fallos de respaldo: el
+manifiesto se modificaba después de calcular su checksum, no se generaba
+el archivo externo documentado para restauración y los worktrees enlazados
+omitían el bundle Git. Se corrigieron sin tocar servicios ni despliegues.
+La restauración comprueba integridad antes de exponer la copia, rechaza
+destinos con contenido y confina la extracción al snapshot.
+
+Seis regresiones con repositorios desechables pasaron: integridad del
+respaldo terminado, restauración y alteración del archivo fuente, preservación
+de destino existente, bundle de worktree, checksum corrupto y rutas que
+intentan salir del snapshot. `bash -n` y `git diff --check` pasaron.
+
+Ensayo real de código, exclusivamente local:
+- Base: `0d572fa90be73e9c7f5b614e96306fb905e3b3f5` más las correcciones
+  de scripts y sus pruebas, en `/tmp/lvtp-backup-recovery-20261207`.
+- Respaldo: `/tmp/lvtp-recovery-drill-20261207/lvtp-snapshot-20261207T214832Z.tar.gz`.
+- SHA-256: `0cd56f29bd759dce3799775f135ecaa43d1086714d509037e5eda74991e8bb66`.
+- Preview verificado: `/tmp/lvtp-recovery-preview-20261207/snapshot-20261207T214832Z`.
+- Git y fuente restaurados en `/tmp/lvtp-restored-source-20261207`.
+  Con las dependencias ya instaladas enlazadas, typecheck/build de API, Web,
+  Admin, Driver y Business pasaron. No se verificó reinstalación desde red.
+- Manifiesto de compilación: `/tmp/lvtp-source-build-78g3_15g/manifest.json`.
+
+Inventario VPS por SSH de solo lectura: PM2 tiene `lvtransport-api` online,
+entrada `/opt/lvtransport/releases/20261116-r1/api/server.cjs` y CWD
+`/opt/lvtransport/shared`; este último contiene `.data`.
+`/var/www/lvtransport-web` existe y `/var/www/lvtransport-api` no existe.
+Por tanto, el respaldo de /var/www por sí solo no cubre la API ni sus datos.
+Hay respaldos en `/home/ubuntu/lvtp-backups`, pero este inventario no demuestra
+su integridad, consistencia ni restauración. Se corrigió el protocolo para
+incluir las rutas observadas. No se leyeron contenidos de credenciales, no
+se ejecutó `pm2 save` y no se cambiaron servicios, configuración ni datos.
+
+Archivos de esta entrega y motivo:
+- `scripts/backup/lvtp-backup.sh`: sellado, archivo restaurable y Git worktree.
+- `scripts/backup/lvtp-restore-preview.sh`: restauración aislada con verificación.
+- `scripts/backup/lvtp-restore-check.sh`: comprobar integridad antes del ensayo.
+- `scripts/backup/test_backup_recovery.py`: seis regresiones reproducibles.
+- `docs/operations/backups/LVTP_BACKUP_RECOVERY_PROTOCOL.md`: procedimiento y
+  rutas actuales observadas.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: trazabilidad.
+
+T permanece parcial: falta snapshot consistente y restauración aislada de
+los datos/configuración operativos con el operador, no solo el código.
+No se modificaron archivos de infraestructura, diseño o aplicación ni se
+sustituyó una API real por comportamiento de demostración. Siguiente paso:
+revisión del parche de recuperación y preparación de las verificaciones U
+contra las rutas reales, manteniendo pendiente la aceptación GPS.
+
+### J · Conciliación con Ride cerrado y sin webhook nuevo · 07-12-2026
+
+Se añadieron dos regresiones sobre el candidato exacto #472
+`0d572fa90be73e9c7f5b614e96306fb905e3b3f5`. El cliente acepta la tarifa,
+el proveedor sintético autoriza el importe, Ride deja de consultar y luego
+el estado persistido del viaje cambia a completado o cancelado. Se recrea
+el servicio usando los mismos archivos y se ejecuta su tarea programada.
+
+Resultados comprobados en las rutas y persistencia reales con proveedor
+sintético: completado captura 35,25 EUR una sola vez; cancelado libera la
+autorización sin cobro. Nuevos barridos y otra recreación del servicio no
+repiten la mutación. Founder concilia el importe correcto y al volver a
+abrir Ride se observa el estado ya resuelto. Ninguna de esas conciliaciones
+depende de una consulta del cliente o de un webhook nuevo.
+
+Las 21 pruebas de Checkout/pagos pasaron. Typecheck y build de API pasaron,
+con salida aislada en `/tmp/lvtp-payment-closure-api-build`.
+`git diff --check` pasó. No se modificó lógica de ejecución, endpoint,
+ciclo de reserva, credenciales, roles, infraestructura o diseño. No se usó
+Stripe real ni se ejecutaron cobros reales.
+
+Archivos de esta entrega:
+- `apps/api/src/modules/payments/staging-checkout.test.ts`: dos escenarios
+  de conciliación automática con cliente ausente y recreación del servicio.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: evidencia y límites.
+
+La aceptación financiera en la app sigue parcial. K/M necesitan que Leonardo
+identifique la segunda cuenta aprobadora de staging; O/P/R necesitan los
+datos fiscales, proveedor y reglas de comisión/liquidación de Q. Se solicitaron
+esos valores concretos, sin inventarlos ni conceder permisos. N/G/H/W mantienen
+la dependencia de cuentas/sesiones y habilitación válida para el recorrido
+físico. T espera autorización explícita para la copia privada del respaldo;
+Spec Guard espera un recibo publicado directamente por el propietario.
+
+### V · Preparación técnica conjunta de #473, #474 y #475 · 07-12-2026
+
+Se verificaron los doce blobs de entrada contra GitHub antes de combinar:
+#473 `8ef568b834f63319ce5dc7e6f344e0f78ba99bd0`,
+#474 `aeacb1a6189fe9c44532f8e68fb06b4dcbdb8fa6` y
+#475 `b6d75771ffc9a0eaaa828896c2577a18a468439d`.
+Comparten la base #472 `0d572fa90be73e9c7f5b614e96306fb905e3b3f5`.
+La copia aislada `/tmp/lvtp-integrated-review-20261207` conserva los nueve
+archivos de código, pruebas y protocolo sin cambios respecto a esos blobs.
+El registro común conserva las tres secciones añadidas, sin sobrescribirlas.
+
+Validación conjunta: 158 pruebas Node, 21 de Checkout/pagos y seis de
+recuperación pasaron (185 en total). Typecheck y build de API, Web, Admin,
+Driver y Business pasaron. `git diff --check` pasó. Manifiesto:
+`/tmp/lvtp-source-build-rsej6rp7/manifest.json`, hash de fuentes compiladas
+`22acee973edf3b1d1179e72f85758ba072505b3864634c29ee13a7bb63e2277b`.
+Las pruebas usan datos/proveedores sintéticos y copias temporales; no
+contactaron Stripe real ni movieron dinero.
+
+Archivos del candidato conjunto:
+- `packages/auth/src/services/operations-client.ts`: cierre ante respuestas tardías.
+- `tests/operations-client.test.mjs`: regresiones del cierre/revocación.
+- `tests/auth-session-http.test.mjs`: límites y vigencia del código.
+- `apps/api/src/modules/payments/staging-checkout.test.ts`: conciliación sin Ride.
+- `scripts/backup/lvtp-backup.sh`: integridad, archivo y soporte worktree.
+- `scripts/backup/lvtp-restore-preview.sh`: extracción aislada y verificada.
+- `scripts/backup/lvtp-restore-check.sh`: integridad previa a restaurar.
+- `scripts/backup/test_backup_recovery.py`: seis regresiones de recuperación.
+- `docs/operations/backups/LVTP_BACKUP_RECOVERY_PROTOCOL.md`: procedimiento actual.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: evidencia consolidada.
+
+Esta preparación técnica no cierra V ni W: siguen pendientes el recorrido
+físico con conductor/vehículo habilitados, la segunda identidad de reembolso,
+las decisiones fiscales/comerciales y la aceptación del candidato. La copia
+de datos de producción sigue pendiente de autorización explícita tras el
+rechazo de la revisión automática; no se transfirió el respaldo. Spec Guard
+requiere el recibo directo del propietario diagnosticado en #472. No se
+modificó ese PR, producción, roles, credenciales, dependencias, endpoints ni
+el trabajo visual pausado. No se sustituyó una API real por comportamiento
+ficticio. La consolidación de revisión se prepara en #473, sin merge a main
+ni despliegue.
