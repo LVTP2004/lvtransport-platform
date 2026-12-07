@@ -28,6 +28,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.sha }}
+          SPEC_GUARD_OWNER_ID: '280932462'
+          SPEC_GUARD_ALLOWED_SIGNERS: ${{ secrets.SPEC_GUARD_ALLOWED_SIGNERS }}
         run: |
           current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
           if [[ "$current_head" != "$PR_HEAD" ]]; then
@@ -43,8 +45,27 @@ jobs:
             '.state == "APPROVED" and .commit_id == $head' <<<"$latest_owner_review" >/dev/null; then
             export SPEC_GUARD_FOUNDER_APPROVED_HEAD="$PR_HEAD"
           fi
+
+          receipt_comment_id="$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" |
+            jq -r --argjson owner "$SPEC_GUARD_OWNER_ID" \
+              '[.[][] | select(.user.id == $owner and (.body | startswith("schema=lvtransport-spec-guard/v1")))]
+               | sort_by(.id) | last | .id // empty')"
+          if [[ -n "$receipt_comment_id" && -n "$SPEC_GUARD_ALLOWED_SIGNERS" ]]; then
+            allowed_signers="$(mktemp)"
+            trap 'rm -f -- "$allowed_signers"' EXIT
+            printf '%s\n' "$SPEC_GUARD_ALLOWED_SIGNERS" > "$allowed_signers"
+            if python3 scripts/spec_guard_approval.py \
+              --repository-dir "$GITHUB_WORKSPACE" \
+              --pr "$PR_NUMBER" --comment-id "$receipt_comment_id" \
+              --owner-id "$SPEC_GUARD_OWNER_ID" \
+              --allowed-signers "$allowed_signers"; then
+              export SPEC_GUARD_FOUNDER_APPROVED_HEAD="$PR_HEAD"
+            fi
+          fi
           unset GH_TOKEN
           trusted_guard="$(mktemp)"
           trap 'rm -f -- "$trusted_guard"' EXIT
           git show "$BASE_REF:scripts/spec-guard.sh" > "$trusted_guard"
           bash "$trusted_guard"
+
