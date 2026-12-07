@@ -7,6 +7,9 @@ if [ -z "$SNAPSHOT_DIR" ] || [ ! -d "$SNAPSHOT_DIR" ]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "$SCRIPT_DIR/lvtp-verify-backup.sh" "$SNAPSHOT_DIR"
+
 for required in source-code.tar.gz docs.tar.gz manifest.txt; do
   if [ ! -f "$SNAPSHOT_DIR/$required" ]; then
     echo "Missing required snapshot artifact: $required"

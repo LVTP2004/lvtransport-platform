@@ -1108,3 +1108,58 @@ financiera. I/L/N/Drive requieren identidad Firebase de staging con permiso
 de escritura y verificación por correo. D/G esperan el uso seguro del F109;
 H espera que Galaxy vuelva online. No publicar producción ni ejecutar pagos
 reales.
+
+### T · Recuperación de código comprobada e inventario VPS · 07-12-2026
+
+El PR #473 (`8ef568b834f63319ce5dc7e6f344e0f78ba99bd0`) completó
+las dos ejecuciones GitHub `validate-web-build` con success. Sigue en borrador
+y sin merge/despliegue.
+
+En una copia aislada de #472 se reprodujeron fallos de respaldo: el
+manifiesto se modificaba después de calcular su checksum, no se generaba
+el archivo externo documentado para restauración y los worktrees enlazados
+omitían el bundle Git. Se corrigieron sin tocar servicios ni despliegues.
+La restauración comprueba integridad antes de exponer la copia, rechaza
+destinos con contenido y confina la extracción al snapshot.
+
+Seis regresiones con repositorios desechables pasaron: integridad del
+respaldo terminado, restauración y alteración del archivo fuente, preservación
+de destino existente, bundle de worktree, checksum corrupto y rutas que
+intentan salir del snapshot. `bash -n` y `git diff --check` pasaron.
+
+Ensayo real de código, exclusivamente local:
+- Base: `0d572fa90be73e9c7f5b614e96306fb905e3b3f5` más las correcciones
+  de scripts y sus pruebas, en `/tmp/lvtp-backup-recovery-20261207`.
+- Respaldo: `/tmp/lvtp-recovery-drill-20261207/lvtp-snapshot-20261207T214832Z.tar.gz`.
+- SHA-256: `0cd56f29bd759dce3799775f135ecaa43d1086714d509037e5eda74991e8bb66`.
+- Preview verificado: `/tmp/lvtp-recovery-preview-20261207/snapshot-20261207T214832Z`.
+- Git y fuente restaurados en `/tmp/lvtp-restored-source-20261207`.
+  Con las dependencias ya instaladas enlazadas, typecheck/build de API, Web,
+  Admin, Driver y Business pasaron. No se verificó reinstalación desde red.
+- Manifiesto de compilación: `/tmp/lvtp-source-build-78g3_15g/manifest.json`.
+
+Inventario VPS por SSH de solo lectura: PM2 tiene `lvtransport-api` online,
+entrada `/opt/lvtransport/releases/20261116-r1/api/server.cjs` y CWD
+`/opt/lvtransport/shared`; este último contiene `.data`.
+`/var/www/lvtransport-web` existe y `/var/www/lvtransport-api` no existe.
+Por tanto, el respaldo de /var/www por sí solo no cubre la API ni sus datos.
+Hay respaldos en `/home/ubuntu/lvtp-backups`, pero este inventario no demuestra
+su integridad, consistencia ni restauración. Se corrigió el protocolo para
+incluir las rutas observadas. No se leyeron contenidos de credenciales, no
+se ejecutó `pm2 save` y no se cambiaron servicios, configuración ni datos.
+
+Archivos de esta entrega y motivo:
+- `scripts/backup/lvtp-backup.sh`: sellado, archivo restaurable y Git worktree.
+- `scripts/backup/lvtp-restore-preview.sh`: restauración aislada con verificación.
+- `scripts/backup/lvtp-restore-check.sh`: comprobar integridad antes del ensayo.
+- `scripts/backup/test_backup_recovery.py`: seis regresiones reproducibles.
+- `docs/operations/backups/LVTP_BACKUP_RECOVERY_PROTOCOL.md`: procedimiento y
+  rutas actuales observadas.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: trazabilidad.
+
+T permanece parcial: falta snapshot consistente y restauración aislada de
+los datos/configuración operativos con el operador, no solo el código.
+No se modificaron archivos de infraestructura, diseño o aplicación ni se
+sustituyó una API real por comportamiento de demostración. Siguiente paso:
+revisión del parche de recuperación y preparación de las verificaciones U
+contra las rutas reales, manteniendo pendiente la aceptación GPS.
