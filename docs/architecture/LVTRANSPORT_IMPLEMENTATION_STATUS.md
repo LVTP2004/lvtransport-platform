@@ -1108,3 +1108,37 @@ financiera. I/L/N/Drive requieren identidad Firebase de staging con permiso
 de escritura y verificación por correo. D/G esperan el uso seguro del F109;
 H espera que Galaxy vuelva online. No publicar producción ni ejecutar pagos
 reales.
+
+### J · Conciliación con Ride cerrado y sin webhook nuevo · 07-12-2026
+
+Se añadieron dos regresiones sobre el candidato exacto #472
+`0d572fa90be73e9c7f5b614e96306fb905e3b3f5`. El cliente acepta la tarifa,
+el proveedor sintético autoriza el importe, Ride deja de consultar y luego
+el estado persistido del viaje cambia a completado o cancelado. Se recrea
+el servicio usando los mismos archivos y se ejecuta su tarea programada.
+
+Resultados comprobados en las rutas y persistencia reales con proveedor
+sintético: completado captura 35,25 EUR una sola vez; cancelado libera la
+autorización sin cobro. Nuevos barridos y otra recreación del servicio no
+repiten la mutación. Founder concilia el importe correcto y al volver a
+abrir Ride se observa el estado ya resuelto. Ninguna de esas conciliaciones
+depende de una consulta del cliente o de un webhook nuevo.
+
+Las 21 pruebas de Checkout/pagos pasaron. Typecheck y build de API pasaron,
+con salida aislada en `/tmp/lvtp-payment-closure-api-build`.
+`git diff --check` pasó. No se modificó lógica de ejecución, endpoint,
+ciclo de reserva, credenciales, roles, infraestructura o diseño. No se usó
+Stripe real ni se ejecutaron cobros reales.
+
+Archivos de esta entrega:
+- `apps/api/src/modules/payments/staging-checkout.test.ts`: dos escenarios
+  de conciliación automática con cliente ausente y recreación del servicio.
+- `docs/architecture/LVTRANSPORT_IMPLEMENTATION_STATUS.md`: evidencia y límites.
+
+La aceptación financiera en la app sigue parcial. K/M necesitan que Leonardo
+identifique la segunda cuenta aprobadora de staging; O/P/R necesitan los
+datos fiscales, proveedor y reglas de comisión/liquidación de Q. Se solicitaron
+esos valores concretos, sin inventarlos ni conceder permisos. N/G/H/W mantienen
+la dependencia de cuentas/sesiones y habilitación válida para el recorrido
+físico. T espera autorización explícita para la copia privada del respaldo;
+Spec Guard espera un recibo publicado directamente por el propietario.
