@@ -42,6 +42,8 @@ async function fixture(t: TestContext, origin = 'http://localhost:43210') {
   const returnUrls: { success: string | null; cancel: string | null }[] = [];
   const writes: Array<{ operation: string; key: string | null }> = [];
   const providerCalls: string[] = [];
+  const providerRefunds = new Map<string, { id: string; status: string; amount: number; payment_intent: string | null; currency: string }>();
+  let loseRefundResponse = false;
   const fakeStripe: typeof fetch = async (input, options) => {
     const url = new URL(String(input));
     providerCalls.push(url.pathname);
@@ -50,9 +52,24 @@ async function fixture(t: TestContext, origin = 'http://localhost:43210') {
     const json = (body: object) => Response.json({ ...body, livemode: false });
     if (options?.method === 'POST') writes.push({ operation: action ?? '', key: new Headers(options.headers).get('Idempotency-Key') });
     if (action === 'refunds') {
+      assert.equal(options?.method, 'POST');
       const fields = options?.body as URLSearchParams;
-      return json({ id: 're_' + writes.length, status: 'succeeded', amount: Number(fields.get('amount')),
-        payment_intent: fields.get('payment_intent'), currency: 'eur' });
+      const key = new Headers(options.headers).get('Idempotency-Key');
+      assert.ok(key);
+      const refund = { id: 're_' + writes.length, status: 'succeeded', amount: Number(fields.get('amount')),
+        payment_intent: fields.get('payment_intent'), currency: 'eur' };
+      const previous = providerRefunds.get(key);
+      if (previous) {
+        assert.equal(previous.amount, refund.amount);
+        assert.equal(previous.payment_intent, refund.payment_intent);
+        return json(previous);
+      }
+      providerRefunds.set(key, refund);
+      if (loseRefundResponse) {
+        loseRefundResponse = false;
+        throw new TypeError('Synthetic response lost after refund');
+      }
+      return json(refund);
     }
     if (action === 'sessions') {
       const fields = options?.body as URLSearchParams;
@@ -115,7 +132,9 @@ async function fixture(t: TestContext, origin = 'http://localhost:43210') {
       },
     };
   }
-  return { checkoutDirectory, sessions, writes, providerCalls, returnUrls, start, createApp, setRide, authorize(index: number) {
+  return { checkoutDirectory, sessions, writes, providerCalls, providerRefunds, returnUrls, start, createApp, setRide,
+    loseNextRefundResponse() { loseRefundResponse = true; },
+    authorize(index: number) {
     const session = sessions[index];
     session.status = 'complete';
     session.payment_intent = { id: 'pi_' + (index + 1), status: 'requires_capture', amount: session.amount_total, currency: 'eur',
@@ -373,6 +392,37 @@ test('staging refunds require separate finance approval and preserve the remaini
   assert.equal(net.body.payments[0].reference, '12345');
 
   assert.equal(f.writes.filter(entry => entry.operation === 'refunds').length, 2);
+});
+
+test('an approved refund survives a lost provider response and API restart without another charge adjustment', async t => {
+  const f = await fixture(t);
+  const refunds = '/operations/staging-checkout/ride/refunds';
+  const approval = refunds + '/recovery/approve';
+  const app = await f.start();
+  try {
+    assert.equal((await app.call(confirm, 'admin', {})).status, 200);
+    assert.equal((await app.call(customer, 'customer', accepts(3525, 1))).status, 200);
+    f.authorize(0);
+    await f.setRide('completed');
+    assert.equal((await app.call(customer, 'customer')).body.payment.status, 'captured');
+    assert.equal((await app.call(refunds, 'admin', { requestId: 'recovery', amountMinor: 1000, reason: 'Synthetic adjustment' })).status, 200);
+    f.loseNextRefundResponse();
+    assert.equal((await app.call(approval, 'finance', {})).status, 503);
+    assert.equal(f.providerRefunds.size, 1);
+  } finally { await app.close(); }
+
+  const restarted = await f.start();
+  t.after(restarted.close);
+  const retried = await restarted.call(approval, 'finance', {});
+  assert.equal(retried.status, 200);
+  assert.equal(retried.body.refund.approval.by, 'finance');
+  assert.equal(retried.body.refund.provider.status, 'succeeded');
+  const attempts = f.writes.filter(entry => entry.operation === 'refunds');
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].key);
+  assert.equal(attempts[0].key, attempts[1].key);
+  assert.equal(f.providerRefunds.size, 1);
+  assert.equal((await restarted.call(customer, 'customer')).body.payment.netPaidMinor, 2525);
 });
 
 test('Checkout reconciles stored notifications in the background without a Ride return', async t => {

@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom';
+import { frequentBookingRoutes, type BookingRoute } from '../modules/booking/frequent-routes';
 import { BookingStatus } from '../modules/booking/BookingStatus';
 import { RideSupport } from '../modules/booking/RideSupport';
 import { useFreshBookingLocations, type BookingLocation } from '../modules/booking/booking-location';
@@ -13,7 +15,9 @@ type Booking = { id: string; referenceCode: string; pickup: string; destination:
 const createProvider = () => createLVTransportFirebaseProvider('customer');
 const checkoutEnabled = import.meta.env.MODE === 'staging' && import.meta.env.VITE_LVTP_STAGING_CHECKOUT === 'true';
 
-function CustomerBookings({ client, userId, onConnection, revision }: { client: VerifiedOperationsClient; userId: string; onConnection: Connection; revision: number }) {
+function CustomerBookings({ client, userId, onConnection, revision, onPickRoute }: {
+  client: VerifiedOperationsClient; userId: string; onConnection: Connection; revision: number; onPickRoute?: (route: BookingRoute) => void;
+}) {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
@@ -78,6 +82,7 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
     } finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
   const freshLocations = useFreshBookingLocations(bookings, Boolean(error));
+  const frequentRoutes = error ? [] : frequentBookingRoutes(bookings);
   return <section className="space-y-3">
     <p>Nieuwe aanvragen via het formulier worden nu aan uw geverifieerde account gekoppeld.</p>
     <p>Eerdere anonieme aanvragen blijven beschikbaar via hun referentiecode.</p>
@@ -90,6 +95,17 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
     </div>}
     {cancellation && <p role={cancellation.confirmed ? 'status' : 'alert'}>{cancellation.message}</p>}
     {loaded && !bookings.length && !error && <p>Er zijn nog geen reserveringen aan dit account gekoppeld.</p>}
+    {frequentRoutes.length > 0 && <section aria-label="Veelgebruikte routes" className="space-y-2">
+      <h3>Veelgebruikte routes</h3>
+      <ul className="space-y-2">{frequentRoutes.map(({ key, pickup, destination }) => {
+        const route = { pickup, destination };
+        const label = `${pickup} → ${destination}`;
+        return <li key={key}>{onPickRoute
+          ? <button type="button" className="text-lv-champagne underline" onClick={() => onPickRoute(route)}>{label}</button>
+          : <Link className="text-lv-champagne underline" to="/booking" state={route}>{label}</Link>}
+        </li>;
+      })}</ul>
+    </section>}
     {bookings.map(booking => {
       const point = freshLocations.get(booking.id);
       return <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
@@ -108,7 +124,9 @@ function CustomerBookings({ client, userId, onConnection, revision }: { client: 
     })}
   </section>;
 }
-export default function CustomerAccount({ onConnection, revision, suggestedEmail }: { onConnection: Connection; revision: number; suggestedEmail: string }) {
+export default function CustomerAccount({ onConnection, revision, suggestedEmail, onPickRoute }: {
+  onConnection: Connection; revision: number; suggestedEmail: string; onPickRoute?: (route: BookingRoute) => void;
+}) {
   return <GoogleLoginBoundary embedded title="Mijn reserveringen" expectedRole="customer" createProvider={createProvider} suggestedEmail={suggestedEmail}
-    renderOperations={({ client, identity }) => <CustomerBookings key={identity.userId} client={client} userId={identity.userId} onConnection={onConnection} revision={revision} />} />;
+    renderOperations={({ client, identity }) => <CustomerBookings key={identity.userId} client={client} userId={identity.userId} onConnection={onConnection} revision={revision} onPickRoute={onPickRoute} />} />;
 }

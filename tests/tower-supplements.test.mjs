@@ -147,6 +147,21 @@ test('Tower renders labeled, prepopulated supplement controls after reading the 
   assert.equal(find(editor.render(), element => element.props.children === 'Add supplement').props.disabled, true);
 });
 
+test('Tower requires an explicit first fare instead of confirming the stored estimate by default', async () => {
+  const tower = fixture({ fare: null });
+  const editor = tower.mount(editorIn(await tower.open()));
+  assert.equal(controlIn(editor.render(), 'total').props.required, true);
+  assert.equal(controlIn(editor.render(), 'total').props.defaultValue, '');
+
+  await submit(editor, data(''));
+  await submit(editor, data('0.49'));
+  assert.deepEqual(tower.requests, [undefined]);
+  assert.match(renderToStaticMarkup(editor.render()), /Enter a Stripe test total/);
+
+  await submit(editor, data('42,50'));
+  assert.deepEqual(tower.requests.at(-1), { amountMinor: 4250 });
+});
+
 test('Tower submits changed lines as integer cents within the total and renders the server revision', async () => {
   const tower = fixture();
   const editor = tower.mount(editorIn(await tower.open()));
@@ -178,18 +193,18 @@ test('Tower omits an empty list until clearing is explicitly selected', async ()
   assert.doesNotMatch(renderToStaticMarkup(saved), /Confirmed included supplements|Extra stop/);
 });
 
-test('Tower rejects invalid supplement amounts and can confirm new lines against the current quote', async () => {
+test('Tower rejects invalid supplement amounts and confirms new lines with an explicit total', async () => {
   const tower = fixture({ fare: null });
   const editor = tower.mount(editorIn(await tower.open()));
   for (const line of [['', '2'], ['Wait', ''], ['Wait', '0'], ['Wait', '-1'], ['Wait', '1.001']]) {
-    await submit(editor, data('', [line]));
+    await submit(editor, data('35.25', [line]));
     assert.match(renderToStaticMarkup(editor.render()), /role="status">Enter a description and a positive EUR amount/);
   }
   assert.deepEqual(tower.requests, [undefined]);
   const supplements = [{ label: 'Wait', amountMinor: 1 }];
   tower.respondWith({ amountMinor: 3525, revision: 1, supplements });
-  await submit(editor, data('', [['Wait', '0.01']]));
-  assert.deepEqual(tower.requests.at(-1), { supplements });
+  await submit(editor, data('35.25', [['Wait', '0.01']]));
+  assert.deepEqual(tower.requests.at(-1), { amountMinor: 3525, supplements });
   assert.match(renderToStaticMarkup(tower.details.render()), /Payment revision 1/);
 });
 

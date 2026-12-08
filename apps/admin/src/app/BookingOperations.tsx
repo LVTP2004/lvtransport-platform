@@ -26,7 +26,7 @@ type FareDetails = {
   confirmedFare: ConfirmedFare | null;
   settlement: { capturedMinor: number; refundedMinor: number } | null;
 };
-type FareConfirmation = { amountMinor?: number; supplements?: NonNullable<ConfirmedFare['supplements']> };
+type FareConfirmation = { amountMinor: number; supplements?: NonNullable<ConfirmedFare['supplements']> };
 const validFareAmount = /^\d{1,6}(?:[,.]\d{1,2})?$/;
 const toMinor = (value: string) => Math.round(Number(value.replace(',', '.')) * 100);
 
@@ -44,8 +44,8 @@ function TestFareForm({ confirmed, busy, confirm }: {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const total = String(form.get('total') ?? '').trim();
-    if (total && !validFareAmount.test(total)) {
-      setError('Enter a valid EUR test amount.');
+    if (!validFareAmount.test(total) || toMinor(total) < 50) {
+      setError('Enter a Stripe test total of at least €0.50.');
       return;
     }
     const clearSupplements = form.has('clearSupplements');
@@ -60,7 +60,7 @@ function TestFareForm({ confirmed, busy, confirm }: {
     const supplements = lines.map(({ label, amount }) => ({ label, amountMinor: toMinor(amount) }));
     const changed = supplements.length !== existing.length || supplements.some((line, index) =>
       line.label !== existing[index].label || line.amountMinor !== existing[index].amountMinor);
-    const body: FareConfirmation = total ? { amountMinor: toMinor(total) } : {};
+    const body: FareConfirmation = { amountMinor: toMinor(total) };
     if (clearSupplements) body.supplements = [];
     else if (supplements.length && changed) body.supplements = supplements;
     setError('');
@@ -70,7 +70,7 @@ function TestFareForm({ confirmed, busy, confirm }: {
   return <form onSubmit={submit}>
     <fieldset disabled={busy}>
       <label>Stripe test total in EUR
-        <input name="total" inputMode="decimal" placeholder="Use current quote"
+        <input name="total" inputMode="decimal" required
           defaultValue={confirmed ? (confirmed.amountMinor / 100).toFixed(2) : ''} />
       </label>
       <details className="my-2 space-y-2">
@@ -319,6 +319,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
       {updated && !bookings.length && <p>No bookings loaded.</p>}
       {queue.map(booking => {
         const point = freshLocations.get(booking.id);
+        const assignedDriver = drivers.find(driver => driver.id === booking.assignment?.driverId);
         return <article className="rounded border border-amber-400/30 p-4" key={booking.id}>
         <h3>{booking.referenceCode} · {booking.status}</h3>
         {checkoutEnabled && <BookingFareDetails client={client} updated={updated} editable={!terminal.has(booking.status)} busy={busy} run={run}
@@ -351,7 +352,7 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
         {point && <p>Driver-reported location ({new Date(point.capturedAt).toLocaleTimeString()}):
           {' '}{point.lat.toFixed(5)}, {point.lng.toFixed(5)}
         </p>}
-        {booking.assignment && <p>Driver: {drivers.find(d => d.id === booking.assignment?.driverId)?.name ?? booking.assignment.driverId} · Vehicle: {vehicles.find(v => v.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment.vehicleId}</p>}
+        {booking.assignment && <p>Driver: {assignedDriver?.name ?? booking.assignment.driverId} · Vehicle: {vehicles.find(v => v.id === booking.assignment?.vehicleId)?.registration ?? booking.assignment.vehicleId}</p>}
         {((booking.status === 'pending' && !booking.assignment) || (booking.status === 'assigned' && booking.assignment)) && (
           availableDrivers.length ? <div className="lv-assignment-controls">
             <select aria-label={`Driver for ${booking.referenceCode}`} className="bg-zinc-800 p-2" value={selection[booking.id] ?? ''} onChange={e => setSelection({ ...selection, [booking.id]: e.target.value })}>
@@ -362,7 +363,11 @@ export function BookingOperations({ client }: { client: VerifiedOperationsClient
               onClick={() => assign(booking)}>{booking.assignment ? 'Reassign driver' : 'Assign driver'}</button>
           </div> : <p>No drivers are currently available for assignment.</p>
         )}
-        {booking.status === 'assigned' && <p>Waiting for the driver to accept.</p>}
+        {booking.status === 'assigned' && <p>
+          {!refreshError && assignedDriver?.status === 'unknown'
+            ? 'The assigned driver has not checked in recently. The offer is still awaiting acceptance.'
+            : 'Waiting for the driver to accept.'}
+        </p>}
         {assignmentFeedback?.id === booking.id && <p role="status">{assignmentFeedback.text}</p>}
         {!terminal.has(booking.status) && !needsAbsenceReview(booking) && <button disabled={busy} onClick={() => {
           if (window.confirm(`Cancel ${booking.referenceCode}?`)) void run(() => client.request(`/operations/bookings/${booking.id}/status`, {

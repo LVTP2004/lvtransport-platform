@@ -62,7 +62,12 @@ function fixture(t) {
   const deliveries = new EventEmitter();
   const minted = [];
   const lookups = [];
+  const readinessLookups = [];
   const firebase = {
+    async getUsers(identifiers) {
+      readinessLookups.push(identifiers);
+      return { users: [], notFound: identifiers };
+    },
     async getUserByEmail(email) {
       lookups.push(email);
       return accounts.get(email);
@@ -131,7 +136,7 @@ function fixture(t) {
     },
   };
   return {
-    accounts, deliveries, minted, lookups,
+    accounts, deliveries, minted, lookups, readinessLookups, root,
     start(overrides = {}) {
       runEntry(id => dependencies[id] ?? apiRequire(id), {
         cwd: () => root, env: {
@@ -191,6 +196,34 @@ test('staging entry point delivers and redeems codes only for the matching porta
   assert.equal(lookups.at(-1), email);
   assert.equal((await redeem({ email, portal: 'admin', challengeId: denied.body.challengeId, code: '000000' })).status, 401);
   assert.deepEqual(minted, portals.map(portal => 'synthetic-' + portal));
+});
+
+test('staging readiness is an explicit read-only dependency check', async t => {
+  const { start, root, readinessLookups } = fixture(t);
+  writeFileSync(join(root, 'bookings.json'), '{"bookings":[],"idempotencyIndex":{}}', { mode: 0o600 });
+  const call = start();
+  const response = await call('/api/v1/health/readiness');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.deepEqual(response.body, {
+    ok: true, status: 'ready', health: 'READY', verification: 'READ_ONLY',
+    dependencies: { firebaseAuth: 'passed', bookingPersistence: 'passed' },
+    service: '@lvtransport/api', scope: 'dependency-readiness', environment: 'staging',
+    time: response.body.time,
+  });
+  assert.ok(Number.isFinite(Date.parse(response.body.time)));
+  assert.equal(readinessLookups.length, 1);
+  assert.match(readinessLookups[0][0].uid, /^lvtp-staging-readiness-[a-f0-9-]{36}$/);
+});
+
+test('staging readiness returns a sanitized 503 when persistence is absent', async t => {
+  const { start } = fixture(t);
+  const response = await start()('/api/v1/health/readiness');
+  assert.equal(response.status, 503);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.equal(response.body.health, 'NOT_READY');
+  assert.deepEqual(response.body.dependencies, { firebaseAuth: 'passed', bookingPersistence: 'absent' });
+  assert.equal(response.body.environment, 'staging');
 });
 
 test('staging entry point keeps email code routes disabled without valid explicit SMTP', async t => {

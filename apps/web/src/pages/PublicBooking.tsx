@@ -26,6 +26,7 @@ const fieldStyle = {
 }
 
 export default function Booking() {
+  const pickupInput = useRef<HTMLInputElement>(null)
   const bookingContext = useLocation().state as { pickup?: unknown; destination?: unknown } | null
   const [form, setForm] = useState({
     name: '',
@@ -136,7 +137,7 @@ export default function Booking() {
               <input style={fieldStyle} aria-label="Naam klant" placeholder="Naam klant" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
               <input style={fieldStyle} aria-label="Telefoon / WhatsApp" placeholder="Telefoon / WhatsApp" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} required />
               <input style={fieldStyle} aria-label="E-mail" placeholder="E-mail" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-              <input style={fieldStyle} aria-label="Vertrekadres" placeholder="Bijv. Antwerpen-Centraal" list="booking-places" autoComplete="off" value={form.pickup} onChange={(e) => setForm({ ...form, pickup: e.target.value })} required />
+              <input ref={pickupInput} style={fieldStyle} aria-label="Vertrekadres" placeholder="Bijv. Antwerpen-Centraal" list="booking-places" autoComplete="off" value={form.pickup} onChange={(e) => setForm({ ...form, pickup: e.target.value })} required />
               <input style={fieldStyle} aria-label="Bestemming" placeholder="Bijv. Luchthaven Zaventem" list="booking-places" autoComplete="off" value={form.destination} onChange={(e) => setForm({ ...form, destination: e.target.value })} required />
               <datalist id="booking-places">
                 {['Antwerpen-Centraal', 'Antwerpen-Berchem', 'Luchthaven Antwerpen', 'Luchthaven Zaventem',
@@ -201,7 +202,10 @@ export default function Booking() {
         </div>
       </section>
       <Suspense fallback={<p role="status">Account laden…</p>}>
-        <CustomerAccount onConnection={setConnection} revision={revision} suggestedEmail={form.email} />
+        <CustomerAccount onConnection={setConnection} revision={revision} suggestedEmail={form.email} onPickRoute={({ pickup, destination }) => {
+          setForm(current => ({ ...current, pickup, destination }))
+          pickupInput.current?.focus()
+        }} />
       </Suspense>
     </main>
   )

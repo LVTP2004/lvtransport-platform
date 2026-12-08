@@ -10,6 +10,14 @@ export async function readBookingStatus(reference: string, apiBase: string, fetc
   const response = await fetcher(`${v1}/tracking/booking/${encodeURIComponent(code)}`, {
     cache: 'no-store', signal: AbortSignal.timeout(10000),
   }).catch(() => { throw new Error(unavailable); });
+  if (response.status === 429) {
+    const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+    const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : NaN;
+    const wait = Number.isSafeInteger(seconds) && seconds > 0
+      ? `Probeer het over ${seconds} ${seconds === 1 ? 'seconde' : 'seconden'} opnieuw.`
+      : 'Probeer het later opnieuw.';
+    throw new Error(`Te veel statuscontroles. ${wait}`);
+  }
   if (!response.ok) throw new Error(response.status === 404 ? 'Aanvraag niet gevonden.' : unavailable);
   const result = await response.json().catch(() => { throw new Error(unavailable); });
   if (result?.success !== true || result.booking?.referenceCode !== code || !STATES.has(result.booking?.status)) {

@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
@@ -10,8 +10,10 @@ import { createFirebaseEmailCodeService } from './auth/services/email-code.servi
 import { assertStagingFirebaseCredentials, resolveFirebaseProject } from './auth/services/firebase-admin-bootstrap.js';
 import { createFirebaseIdentityVerifier } from './auth/services/firebase-identity-verifier.js';
 import { FileBookingRepository } from './modules/bookings/repository.js';
+import { createDependencyReadiness } from './services/dependency-readiness.js';
 import { createBookingFlowService } from './modules/bookings/service.js';
 import { notifyNewBookingViaN8n } from './modules/bookings/new-booking-notification.js';
+import { queueBookingSms, startSmsAlertDelivery } from './modules/bookings/sms-alert-delivery.js';
 import { createBookingOperations } from './modules/bookings/operations.js';
 import { createStagingCheckout, isHostedStagingCheckoutOrigin, isStagingCheckoutOrigin } from './modules/payments/staging-checkout.js';
 import { createStagingCheckoutWebhooks } from './modules/payments/staging-checkout-webhooks.js';
@@ -102,7 +104,14 @@ const customer = createFirebaseIdentityVerifier(auth, projectId, Date.now, { all
 const applicant = createFirebaseIdentityVerifier(auth, projectId, Date.now,
   { allowUnassignedCustomer: true, requireVerifiedEmail: true });
 const repository = new FileBookingRepository(resolve(dataRoot, 'bookings.json'));
-const flow = createBookingFlowService(repository, undefined, notifyNewBookingViaN8n);
+const readiness = createDependencyReadiness({
+  firebaseAuth: async () => {
+    await auth.getUsers([{ uid: `lvtp-staging-readiness-${randomUUID()}` }]);
+    return true;
+  },
+  bookingPersistence: () => repository.probeReadability(),
+});
+const flow = createBookingFlowService(repository, undefined, queueBookingSms ? undefined : notifyNewBookingViaN8n, queueBookingSms);
 const operations = createBookingOperations(repository, async id => {
   const driver = await auth.getUser(id);
   if (driver.disabled || driver.customClaims?.role !== 'driver' || driver.customClaims?.status !== 'active') throw Error('Driver unavailable');
@@ -141,4 +150,17 @@ server.use('/api/v1/auth', createAuthSessionRoutes(verify, customer, emailCodes)
 server.use('/api/v1/customer', createCustomerAccountRoutes(customer, flow, operations, applicant));
 server.use('/api/v1/operations', createBookingOperationsRoutes(verify, operations, true, true));
 server.get('/health', (_req, res) => res.json({ staging: true, payments: key ? 'stripe-test' : 'disabled' }));
-server.listen(port, '127.0.0.1', () => console.log('LVTransport staging is listening on loopback'));
+server.get('/api/v1/health/readiness', async (_req, res) => {
+  const result = await readiness();
+  res.set('Cache-Control', 'no-store').status(result.ok ? 200 : 503).json({
+    ...result,
+    service: '@lvtransport/api',
+    scope: 'dependency-readiness',
+    environment: 'staging',
+    time: new Date().toISOString(),
+  });
+});
+server.listen(port, '127.0.0.1', () => {
+  startSmsAlertDelivery(repository);
+  console.log('LVTransport staging is listening on loopback');
+});

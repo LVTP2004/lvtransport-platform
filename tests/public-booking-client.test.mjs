@@ -98,3 +98,18 @@ test('guest intake distinguishes invalid values from an unverified server respon
   await assert.rejects(send({ success: false, booking: { referenceCode: '00427', status: 'pending' } }, 201),
     { message: bookingUnconfirmedMessage });
 });
+
+test('tracking reports a server rate limit and only displays a usable retry interval', async () => {
+  const api = 'https://synthetic.invalid';
+  for (const [retryAfter, message] of [
+    ['17', 'Te veel statuscontroles. Probeer het over 17 seconden opnieuw.'],
+    ['1', 'Te veel statuscontroles. Probeer het over 1 seconde opnieuw.'],
+    [null, 'Te veel statuscontroles. Probeer het later opnieuw.'],
+    ['0', 'Te veel statuscontroles. Probeer het later opnieuw.'],
+    ['later', 'Te veel statuscontroles. Probeer het later opnieuw.'],
+  ]) {
+    await assert.rejects(readBookingStatus(reference, api, async () => new Response(null, {
+      status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {},
+    })), { message });
+  }
+});

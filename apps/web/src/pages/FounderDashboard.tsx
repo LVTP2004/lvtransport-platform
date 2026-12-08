@@ -8,7 +8,8 @@ import { createLVTransportFirebaseProvider, OperationsRequestError, VerifiedOper
 import './founder-dashboard.css';
 
 type Transition = { from?: string; to: string; occurredAt: string; metadata?: { operation_id?: string } };
-type Booking = { id: string; referenceCode: string; pickup: string; destination: string; status: string; scheduleAt: string; transitions: Transition[]; assignment?: { vehicleId: string; driverId: string } | null; location?: { lat: number; lng: number; capturedAt: string; receivedAt?: string } | null };
+type PassengerAbsence = { reportedAt: string; resolution?: { decision: 'confirmed' | 'dismissed'; at: string } };
+type Booking = { passengerAbsence?: PassengerAbsence; id: string; referenceCode: string; pickup: string; destination: string; status: string; scheduleAt: string; transitions: Transition[]; assignment?: { vehicleId: string; driverId: string } | null; location?: { lat: number; lng: number; capturedAt: string; receivedAt?: string } | null };
 type Driver = { id: string; name: string; status: string; vehicleId: string; lastSeenAt: string };
 type Vehicle = { id: string; name: string; registration: string; fleetType: string };
 type Snapshot = { bookings: Booking[]; drivers: Driver[]; vehicles: Vehicle[]; at: number };
@@ -23,11 +24,28 @@ const closed = new Set(['completed', 'cancelled', 'failed']);
 const formatTime = (value: string | number) => new Date(value).toLocaleString('nl-BE', { dateStyle: 'short', timeStyle: 'short' });
 const tripIntervalTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeStyle: 'short' });
 
+function completedTrips(bookings: Booking[], days: number, now: number) {
+  const cutoff = now - days * 86400000;
+  return bookings.flatMap(booking => {
+    if (booking.status !== 'completed') return [];
+    let completedAt = -Infinity;
+    for (const event of booking.transitions) {
+      if (event.to !== 'completed') continue;
+      const at = Date.parse(event.occurredAt);
+      if (at >= cutoff && at <= now) completedAt = Math.max(completedAt, at);
+    }
+    return Number.isFinite(completedAt) ? [{ reference: booking.referenceCode, completedAt }] : [];
+  });
+}
+
 export function completedInPeriod(bookings: Booking[], days: number, now: number) {
-  return bookings.filter(booking => booking.status === 'completed' && booking.transitions.some(event => {
-    const age = now - Date.parse(event.occurredAt);
-    return event.to === 'completed' && Number.isFinite(age) && age >= 0 && age <= days * 86400000;
-  })).length;
+  return completedTrips(bookings, days, now).length;
+}
+
+export function completedTripsCsv(bookings: Booking[], days: number, now: number) {
+  const rows = completedTrips(bookings, days, now).sort((a, b) => b.completedAt - a.completedAt)
+    .map(ride => [csvText(ride.reference), csvText(new Date(ride.completedAt).toISOString())].join(','));
+  return ['reference,completed_at', ...rows, ''].join('\r\n');
 }
 export function currentLocations(bookings: Booking[], now: number) {
   return bookings.filter(booking => {
@@ -43,6 +61,24 @@ function Unavailable({ text = 'No verified data source connected.' }: { text?: s
 }
 function Panel({ title, eyebrow, children, className = '' }: { title: string; eyebrow?: string; children: React.ReactNode; className?: string }) {
   return <section className={`fd-panel ${className}`}><header className="fd-panel-heading"><h2>{title}</h2>{eyebrow && <span>{eyebrow}</span>}</header>{children}</section>;
+}
+
+export function FounderPassengerAbsences({ bookings }: { bookings?: Booking[] }) {
+  if (!bookings) return <Unavailable text="Sign in to view passenger absence reports." />;
+  const reports = bookings.flatMap(booking => booking.passengerAbsence
+    ? [{ id: booking.id, reference: booking.referenceCode, ...booking.passengerAbsence }]
+    : []).sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
+  if (!reports.length) return <Unavailable text="No passenger absence reports recorded." />;
+  return <div className="fd-table-wrap"><table aria-label="Passenger absence reports">
+    <thead><tr><th>Reference</th><th>Reported</th><th>Review status</th><th>Reviewed</th></tr></thead>
+    <tbody>{reports.map(report => <tr key={report.id}>
+      <td>{report.reference}</td>
+      <td><time dateTime={report.reportedAt}>{formatTime(report.reportedAt)}</time></td>
+      <td>{report.resolution?.decision === 'confirmed' ? 'Confirmed'
+        : report.resolution?.decision === 'dismissed' ? 'Dismissed' : 'Awaiting review'}</td>
+      <td>{report.resolution ? <time dateTime={report.resolution.at}>{formatTime(report.resolution.at)}</time> : '—'}</td>
+    </tr>)}</tbody>
+  </table></div>;
 }
 
 export function FounderTripChart({ bookings, days, clock }: { bookings: Booking[]; days: number; clock: number }) {
@@ -101,12 +137,58 @@ export function FounderBookingFares({ fares }: { fares?: BookingFare[] }) {
   </Panel>;
 }
 
+function csvText(value: string | null) {
+  const raw = value ?? '';
+  const safe = /^[\t\r\n]|^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+export function stripeTestPaymentsCsv(finance: Pick<FinanceSnapshot, 'currency' | 'payments'>): string {
+  const header = 'reference,currency,captured_minor,refunded_minor,net_minor,fleet_type,completed_at,observed_at,receipt';
+  const rows = finance.payments.map(payment => [
+    csvText(payment.reference), csvText(finance.currency), payment.capturedMinor, payment.refundedMinor, payment.netMinor,
+    csvText(payment.fleetType), csvText(payment.completedAt), csvText(payment.observedAt), csvText(payment.receipt),
+  ].join(','));
+  return [header, ...rows, ''].join('\r\n');
+}
+
+function downloadCsv(content: string, filename: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const probeLabels = {
+  passed: 'Read-only check passed',
+  failed: 'Check failed',
+  timeout: 'Check timed out',
+  absent: 'Unavailable',
+} as const;
+type ProbeStatus = keyof typeof probeLabels;
+type Readiness = { firebaseAuth: ProbeStatus; bookingPersistence: ProbeStatus };
+
+export async function readFounderReadiness(response: Response): Promise<Readiness | null> {
+  if (response.status !== 200 && response.status !== 503) return null;
+  const body = await response.json();
+  if (body?.service !== '@lvtransport/api' || body?.scope !== 'dependency-readiness'
+    || body?.verification !== 'READ_ONLY') return null;
+  const { firebaseAuth, bookingPersistence } = body.dependencies ?? {};
+  const isProbeStatus = (value: unknown): value is ProbeStatus =>
+    typeof value === 'string' && Object.hasOwn(probeLabels, value);
+  if (!isProbeStatus(firebaseAuth) || !isProbeStatus(bookingPersistence)) return null;
+  return { firebaseAuth, bookingPersistence };
+}
+
 export default function FounderDashboard() {
   const [section, setSection] = useState('overview'), [menuOpen, setMenuOpen] = useState(false), [days, setDays] = useState(30);
   const [identity, setIdentity] = useState<VerifiedPortalIdentity | null>(null), [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [finance, setFinance] = useState<FinanceSnapshot | null>(null);
   const [error, setError] = useState(''), [busy, setBusy] = useState(true), [refreshing, setRefreshing] = useState(false);
-  const [clock, setClock] = useState(Date.now), [health, setHealth] = useState<{ checked: number; ok: boolean } | null>(null);
+  const [clock, setClock] = useState(Date.now), [health, setHealth] = useState<{ checked: number; ok: boolean; readiness: Readiness | null } | null>(null);
+  const healthSequence = useRef(0);
   const client = useRef<VerifiedOperationsClient | null>(null), mounted = useRef(true), pending = useRef(false), generation = useRef(0);
   const api = (import.meta.env.VITE_API_BASE_URL ?? 'https://api.lvtransport.be/api/v1').replace(/\/$/, '');
   const apiV1 = api.endsWith('/api/v1') ? api : api + '/api/v1';
@@ -191,14 +273,24 @@ export default function FounderDashboard() {
     await previous?.disconnect().catch(() => { if (mounted.current) setError('Local view closed; remote sign-out could not be confirmed.'); });
   }
   async function checkHealth() {
+    const attempt = ++healthSequence.current;
+    const epoch = generation.current;
     setHealth(null);
-    try {
-      const r = await fetch(apiV1.replace(/\/api\/v1$/, '') + '/health', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
-      const body = await r.json();
-      if (mounted.current) setHealth({ checked: Date.now(), ok: r.ok && body?.ok === true && body?.service === '@lvtransport/api' });
-    } catch { if (mounted.current) setHealth({ checked: Date.now(), ok: false }); }
+    const options = { cache: 'no-store' as const, signal: AbortSignal.timeout(10000) };
+    const [ok, readiness] = await Promise.all([
+      fetch(apiV1.replace(/\/api\/v1$/, '') + '/health', options).then(async response => {
+        const body = await response.json();
+        return response.ok && (body?.ok === true && body?.service === '@lvtransport/api'
+          || stagingFinance && body?.staging === true && body?.payments === 'stripe-test');
+      }).catch(() => false),
+      fetch(apiV1 + '/health/readiness', options).then(readFounderReadiness).catch(() => null),
+    ]);
+    if (mounted.current && generation.current === epoch && healthSequence.current === attempt) {
+      setHealth({ checked: Date.now(), ok, readiness });
+    }
   }
   const fresh = Boolean(snapshot && !error && clock - snapshot.at <= 45000);
+  const completedCount = snapshot ? completedInPeriod(snapshot.bookings, days, clock) : 0;
   const operational = snapshot?.bookings.filter(booking => !closed.has(booking.status)) ?? [];
   const locations = currentLocations(snapshot?.bookings ?? [], clock);
   const available = snapshot?.drivers.filter(driver => { const age = clock - Date.parse(driver.lastSeenAt); return driver.status === 'available' && Number.isFinite(age) && age >= 0 && age <= 120000; }) ?? [];
@@ -237,8 +329,10 @@ export default function FounderDashboard() {
     {!snapshot ? <Unavailable text="Sign in to load recorded events." /> : !transitions.length ? <Unavailable text="No recorded lifecycle events." /> : <ul className="fd-feed">{transitions.slice(0, 8).map((event, i) => <li key={`${event.booking}-${i}`}><time>{formatTime(event.occurredAt)}</time><span>{event.to}</span><strong>{event.booking}</strong></li>)}</ul>}
     <p className="fd-note">Updates with the operational snapshot.</p></Panel>;
   const systemHealth = <Panel title="System Health Overview" eyebrow="Verified checks only"><div className="fd-health-grid">
-    <div><span className="fd-icon">⌁</span><h3>API Service</h3><p>{health ? health.ok ? 'Liveness confirmed' : 'Not confirmed' : 'Not checked'}</p>{health && <small>{formatTime(health.checked)}</small>}<button onClick={() => void checkHealth()}>Check liveness</button></div>
-    {['Database integrity', 'Message Queue', 'Payment System', 'Notification Service', 'Runtime continuity'].map(name => <div key={name}><span className="fd-icon">◇</span><h3>{name}</h3><p>Not verified</p></div>)}
+    <div><span className="fd-icon">⌁</span><h3>API Service</h3><p>{health ? health.ok ? 'Liveness confirmed' : 'Not confirmed' : 'Not checked'}</p>{health && <small>{formatTime(health.checked)}</small>}<button onClick={() => void checkHealth()}>Check system health</button></div>
+    <div><span className="fd-icon">◇</span><h3>Firebase Auth</h3><p>{health?.readiness ? probeLabels[health.readiness.firebaseAuth] : 'Not verified'}</p></div>
+    <div><span className="fd-icon">◇</span><h3>Booking storage</h3><p>{health?.readiness ? probeLabels[health.readiness.bookingPersistence] : 'Not verified'}</p></div>
+    {['Message Queue', 'Payment System', 'Notification Service', 'Runtime continuity'].map(name => <div key={name}><span className="fd-icon">◇</span><h3>{name}</h3><p>Not verified</p></div>)}
     </div><p className="fd-note">An HTTP response does not certify provider readiness or continuity.</p></Panel>;
   const moniPanel = <Panel title="MONI CORE ASSISTANT" eyebrow="Governed integration pending"><div className="fd-moni-intro"><span className="fd-orb">✧</span><div>Your executive AI partner<br /><span className="fd-tag">Not connected</span></div></div><div className="fd-brief"><p>Operational observations are shown only after server verification.</p><p>Conversation, recommendations and governance actions are not connected in this release.</p></div><div className="fd-suggestions"><Link to="/admin">Open operational administration ↗</Link><button onClick={() => select('audit')}>View recorded lifecycle</button><button onClick={() => select('health')}>Inspect system checks</button></div><label className="fd-ask">ASK MONI<input disabled placeholder="Conversational backend not connected" /></label><button className="fd-wide" disabled title="Voice integration is not available">♩ Voice Command · unavailable</button><p className="fd-note">No authority, security or compliance certification is implied by this interface.</p></Panel>;
   return <div className="founder-shell" lang="en">
@@ -260,7 +354,7 @@ export default function FounderDashboard() {
           onSignIn={(details, remember) => authenticate('interactive', undefined, remember, details)} />}
         {!identity && <p className="fd-access">Sign in with your authorized Founder OS account to inspect operational data.</p>}
         <div className="fd-kpis">{[
-          ['Total Rides', snapshot ? String(completedInPeriod(snapshot.bookings, days, clock)) : '—', `Completed in the last ${days} days`],
+          ['Total Rides', snapshot ? String(completedCount) : '—', `Completed in the last ${days} days`],
           ['Total Revenue', '—', 'Financial source not connected'],
           ['Active Trips', snapshot ? String(operational.filter(b => ['en_route', 'arrived', 'in_progress'].includes(b.status)).length) : '—', 'From recorded booking lifecycle'],
           ['Available Drivers', snapshot ? String(available.length) : '—', 'Fresh reported availability'],
@@ -275,6 +369,10 @@ export default function FounderDashboard() {
           </Panel><Panel title="Trip Performance" eyebrow={`Completed trips · Last ${days} days`}>
             {snapshot ? <FounderTripChart bookings={snapshot.bookings} days={days} clock={clock} />
               : <Unavailable text="Sign in to view completed trips." />}
+            {identity && snapshot && fresh && completedCount > 0 && <button type="button" onClick={() =>
+              downloadCsv(completedTripsCsv(snapshot.bookings, days, clock), 'lvtransport-completed-trips.csv')}>
+              Download completed trips CSV
+            </button>}
             <p className="fd-note">Revenue data source unavailable.</p>
           </Panel><Panel title="Incident Analysis" eyebrow="Incident data"><Unavailable text="Incident data source unavailable." /></Panel></div>
           <div className="fd-column">{moniPanel}<Panel title="Pending Decisions" eyebrow="Separate governance authority"><Unavailable text="No approval provider connected. No decisions can be approved from this view." /></Panel><Panel title="Strategic Initiatives" eyebrow="Source not connected"><Unavailable text="No verified roadmap or progress records connected." /></Panel></div></div>{systemHealth}</>
@@ -289,6 +387,9 @@ export default function FounderDashboard() {
                   <dt>Refunded</dt><dd>{euro.format(finance.totals.refundedMinor / 100)}</dd>
                   <dt>Net paid</dt><dd>{euro.format(finance.totals.netMinor / 100)}</dd>
                 </dl>
+                {identity && !error && <button type="button" onClick={() => downloadCsv(stripeTestPaymentsCsv(finance), 'lvtransport-stripe-test-payments.csv')}>
+                  Download Stripe test payments CSV
+                </button>}
                 <ul className="fd-feed">{finance.payments.map(payment => <li key={payment.receipt}>
                   <strong>{payment.reference}</strong>
                   <span>Captured {euro.format(payment.capturedMinor / 100)}</span>
@@ -322,6 +423,9 @@ export default function FounderDashboard() {
                 </section> : null}
               </>}
           </Panel></>
+          : section === 'incidents' ? <Panel title="Passenger absence reports">
+            <FounderPassengerAbsences bookings={snapshot?.bookings} />
+          </Panel>
           : section === 'audit' ? <>{events}<Panel title="Governance Decision Log"><Unavailable text="Lifecycle events above are not governance approvals. No governance decision source is connected." /></Panel></>
           : section === 'health' ? systemHealth : section === 'moni' ? moniPanel
           : <Panel title={activeTitle}><Unavailable text="This source is not connected. No operational values or actions are available for this section." /></Panel>}

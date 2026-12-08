@@ -147,6 +147,16 @@ test('Drive shows the absence report only with the server capability and waits f
   assert.match(renderWithState('DriverOperations', [[dismissed], true]), /Start rit/);
 });
 
+test('Drive offers the existing LVTransport help channels for the current trip', () => {
+  const active = { ...arrived, referenceCode: '12345', customerName: 'Private passenger' };
+  const completed = { ...arrived, id: 'completed', status: 'completed', referenceCode: '54321' };
+  const markup = renderWithState('DriverOperations', [[active, completed], false]);
+  assert.match(markup, /href="tel:\+32466487936"/);
+  assert.match(markup, /href="mailto:info@lvtransport.be\?subject=Vraag%20over%20mijn%20rit%2012345"/);
+  assert.doesNotMatch(markup, /mailto:[^"]*(54321|Private)/);
+  assert.doesNotMatch(renderWithState('DriverOperations', [[completed], false]), /Hulp nodig/);
+});
+
 test('Tower offers reassignment before acceptance and gates absence review on the server capability', () => {
   const offered = { ...arrived, id: 'offered', status: 'assigned' };
   const accepted = { ...arrived, id: 'accepted', status: 'accepted' };
@@ -155,6 +165,12 @@ test('Tower offers reassignment before acceptance and gates absence review on th
     renderWithState('BookingOperations', ['reservations', [booking], enabled, [], availableDrivers]);
   assert.match(render(offered, false), />Reassign driver<\/button>/);
   assert.doesNotMatch(render(accepted, false), />Reassign driver<\/button>/);
+  const offline = { id: offered.assignment.driverId, name: 'Assigned driver', status: 'unknown' };
+  const renderWithOfflineDriver = booking => renderWithState('BookingOperations',
+    ['reservations', [booking], false, [], [...availableDrivers, offline]]);
+  assert.match(renderWithOfflineDriver(offered), /has not checked in recently/);
+  assert.doesNotMatch(renderWithOfflineDriver(accepted), /has not checked in recently/);
+  assert.doesNotMatch(render(offered, false), /has not checked in recently/);
   const underReview = { ...arrived, passengerAbsence: absenceReport };
   assert.match(render(underReview, true), /Confirm absence and cancel/);
   assert.match(render(underReview, true), /Dismiss report/);

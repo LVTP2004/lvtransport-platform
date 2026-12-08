@@ -62,6 +62,7 @@ export function createBookingOperations(
       transitions: booking.lifecycle.transitions.map(entry => ({ ...entry })) };
   }
   function founderBookingView(booking: BookingRecord) {
+    const absence = booking.passengerAbsence;
     return {
       id: booking.id, referenceCode: booking.referenceCode, pickup: booking.pickup,
       destination: booking.destination, scheduleAt: booking.scheduleAt, status: booking.lifecycle.state,
@@ -69,6 +70,10 @@ export function createBookingOperations(
         driverId: booking.assignment.driverId, vehicleId: booking.assignment.vehicleId,
       } : null,
       location: locationFor(booking),
+      ...(absence && { passengerAbsence: {
+        reportedAt: absence.reportedAt,
+        ...(absence.resolution && { resolution: { decision: absence.resolution.decision, at: absence.resolution.at } }),
+      } }),
       transitions: booking.lifecycle.transitions.map(({ from, to, occurredAt, metadata }) => ({
         from, to, occurredAt, metadata: { operation_id: metadata?.operation_id },
       })),

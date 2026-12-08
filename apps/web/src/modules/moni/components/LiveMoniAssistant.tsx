@@ -1,4 +1,5 @@
 import { bookingStatusLabel } from '../../booking/BookingStatus';
+import { RideSupport } from '../../booking/RideSupport';
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { routePrices } from '../../pricing/constants/route-prices';
@@ -158,6 +159,7 @@ export function LiveMoniAssistant() {
   const chatPending = useRef(false);
   const [reference, setReference] = useState('');
   const [statusOpen, setStatusOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -189,6 +191,26 @@ export function LiveMoniAssistant() {
     const text = question.trim();
     if (!text || chatPending.current) return;
     setChatError('');
+    if (/\b(?:contact|klacht|complaint|queja|terugbetaling|refund|reembolso|verloren voorwerp|lost property|objeto perdido)\b/i.test(text)) {
+      setSupportOpen(true);
+      setQuestion('');
+      return;
+    }
+    const referencePattern = /^(?:[0-9]{5}|LV-[A-Z0-9]{1,16}-[A-F0-9]{6})$/i;
+    const supplied = text.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g)?.find(token => referencePattern.test(token));
+    const asksForTracking = referencePattern.test(text)
+      || (supplied && /\b(?:rit|reservering|booking|ride|reserva|viaje)\b/i.test(text))
+      || /\b(?:status|ritstatus|ritcode|referentiecode|tracking|volg (?:mijn|uw) rit|track (?:my )?ride|estado (?:de )?(?:mi |la )?(?:reserva|viaje))\b/i.test(text)
+      || /\b(?:mijn|my) (?:rit|reservering|taxi|ride|booking)\b.*\b(?:bevestigd|toegewezen|confirmed|assigned|onderweg)\b/i.test(text);
+    if (asksForTracking) {
+      setStatusOpen(true);
+      if (!pending.current) {
+        if (supplied) setReference(supplied.toUpperCase());
+        setStatus('Controleer uw referentiecode om de geregistreerde status te bekijken.');
+      }
+      setQuestion('');
+      return;
+    }
     const greeting = greetingReply(text);
     if (greeting) {
       setExchanges(history => [...history, { question: text, reply: { text: greeting } }]);
@@ -287,7 +309,9 @@ export function LiveMoniAssistant() {
             <Link to="/booking">Rit aanvragen</Link>
             <a href="#prijzen" onClick={() => setOpen(false)}>Tarieven</a>
             <button type="button" aria-expanded={statusOpen} onClick={() => setStatusOpen(value => !value)}>Ritstatus</button>
+            <button type="button" aria-expanded={supportOpen} onClick={() => setSupportOpen(value => !value)}>Hulp bij uw rit</button>
           </div>
+          {supportOpen && <RideSupport />}
           {statusOpen && (
             <form onSubmit={lookup} className="space-y-2 text-sm">
               <label className="block">Uw referentiecode
