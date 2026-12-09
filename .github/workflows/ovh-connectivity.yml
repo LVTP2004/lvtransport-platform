@@ -1,0 +1,49 @@
+name: OVH Connectivity
+
+on:
+  push:
+    branches:
+      - feature/spec-auditor-20261209-023514
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-ovh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify OVH deployment connection
+        env:
+          OVH_HOST: ${{ secrets.OVH_DEPLOY_HOST }}
+          OVH_USER: ${{ secrets.OVH_DEPLOY_USER }}
+          OVH_KEY: ${{ secrets.OVH_DEPLOY_SSH_KEY }}
+          OVH_KNOWN_HOSTS: ${{ secrets.OVH_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+
+          test "$OVH_HOST" = "51.222.107.59"
+          test "$OVH_USER" = "lvtp-deploy"
+
+          mkdir -p "$HOME/.ssh"
+
+          printf '%s\n' "$OVH_KEY" > "$HOME/.ssh/ovh"
+          printf '%s\n' "$OVH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+
+          chmod 600 "$HOME/.ssh/ovh" "$HOME/.ssh/known_hosts"
+
+          trap 'rm -f "$HOME/.ssh/ovh"' EXIT
+
+          ssh -i "$HOME/.ssh/ovh" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "$OVH_USER@$OVH_HOST" '
+              set -e
+              F=$(mktemp /srv/lvtransport-deploy/incoming/github.XXXXXX)
+              trap "rm -f -- \"$F\"" EXIT
+              echo GITHUB_OVH_CONNECTED > "$F"
+              cat "$F"
+            '
