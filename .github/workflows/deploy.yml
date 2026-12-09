@@ -1,142 +1,100 @@
-name: LVTransport Deploy
+name: LVTransport OVH Release
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: lvtransport-web-production
+  group: ovh-release-preparation
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build public website
+  prepare-release:
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
 
-      - name: Setup PNPM
-        uses: pnpm/action-setup@v3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
         with:
           version: 9.15.0
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
-      - name: Install
+      - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
+      - name: Validate types
+        run: pnpm run typecheck
+
+      - name: Build website
         run: pnpm --filter @lvtransport/web build
 
-      - name: Upload website build
-        uses: actions/upload-artifact@v4
-        with:
-          name: lvtransport-web-dist
-          path: apps/web/dist/
-          if-no-files-found: error
-          retention-days: 3
-
-  deploy:
-    name: Deploy website to VPS
-    needs: build
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download website build
-        uses: actions/download-artifact@v4
-        with:
-          name: lvtransport-web-dist
-          path: dist/
-
-      - name: Deploy static files over SSH
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          VPS_PATH: ${{ secrets.VPS_PATH }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+      - name: Package release
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
-          for name in VPS_HOST VPS_USER VPS_PATH; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Repository secret $name is missing or unavailable to this workflow."
-              exit 1
-            fi
-          done
-          if [[ -z "$VPS_SSH_KEY" && -z "$VPS_PASSWORD" ]]; then
-            echo "::error::Set either VPS_SSH_KEY or VPS_PASSWORD in repository Actions secrets."
-            exit 1
-          fi
+          test -s apps/web/dist/index.html
 
-          VPS_PORT="${VPS_PORT:-22}"
-          if [[ ! "$VPS_PORT" =~ ^[0-9]+$ ]] || (( VPS_PORT < 1 || VPS_PORT > 65535 )); then
-            echo "::error::VPS_PORT must be a valid TCP port."
-            exit 1
-          fi
+          printf '%s\n' "$GITHUB_SHA" \
+            > apps/web/dist/release-version.txt
 
-          if [[ ! "$VPS_PATH" =~ ^/var/www/[A-Za-z0-9._/-]+$ || "$VPS_PATH" == *"/../"* || "$VPS_PATH" == */.. ]]; then
-            echo "::error::VPS_PATH must be a safe absolute path under /var/www."
-            exit 1
-          fi
+          tar -czf "$GITHUB_SHA.tar.gz" \
+            -C apps/web/dist .
 
-          install -m 700 -d "$HOME/.ssh"
-          if [[ -n "$VPS_KNOWN_HOSTS" ]]; then
-            printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          else
-            ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" > "$HOME/.ssh/known_hosts"
-          fi
-          test -s "$HOME/.ssh/known_hosts"
+          sha256sum "$GITHUB_SHA.tar.gz" \
+            > "$GITHUB_SHA.tar.gz.sha256"
+
+      - name: Transfer release to OVH
+        env:
+          OVH_HOST: ${{ secrets.OVH_DEPLOY_HOST }}
+          OVH_USER: ${{ secrets.OVH_DEPLOY_USER }}
+          OVH_KEY: ${{ secrets.OVH_DEPLOY_SSH_KEY }}
+          OVH_KNOWN_HOSTS: ${{ secrets.OVH_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+
+          test "$OVH_HOST" = "51.222.107.59"
+          test "$OVH_USER" = "lvtp-deploy"
+
+          mkdir -p "$HOME/.ssh"
+
+          printf '%s\n' "$OVH_KEY" > "$HOME/.ssh/ovh"
+          printf '%s\n' "$OVH_KNOWN_HOSTS" \
+            > "$HOME/.ssh/known_hosts"
+
+          chmod 600 "$HOME/.ssh/ovh"
           chmod 600 "$HOME/.ssh/known_hosts"
 
-          TARGET="$VPS_USER@$VPS_HOST"
-          SSH=""
-          if [[ -n "$VPS_SSH_KEY" ]]; then
-            install -m 600 /dev/null "$HOME/.ssh/lvtp_deploy"
-            printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/lvtp_deploy"
-            chmod 600 "$HOME/.ssh/lvtp_deploy"
-            KEY_SSH="ssh -i $HOME/.ssh/lvtp_deploy -p $VPS_PORT -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-            if $KEY_SSH "$TARGET" true 2>/dev/null; then
-              SSH="$KEY_SSH"
-              echo "SSH key authentication succeeded."
-            else
-              echo "SSH key authentication was rejected; trying the configured password secret."
-            fi
-          fi
+          trap 'rm -f "$HOME/.ssh/ovh"' EXIT
 
-          if [[ -z "$SSH" ]]; then
-            if [[ -z "$VPS_PASSWORD" ]]; then
-              echo "::error::The SSH key was rejected and VPS_PASSWORD is not configured."
-              exit 1
-            fi
-            if ! command -v sshpass >/dev/null 2>&1; then
-              sudo apt-get update
-              sudo apt-get install -y sshpass
-            fi
-            export SSHPASS="$VPS_PASSWORD"
-            SSH="sshpass -e ssh -p $VPS_PORT -o PreferredAuthentications=password -o PubkeyAuthentication=no -o BatchMode=no -o StrictHostKeyChecking=yes"
-            $SSH "$TARGET" true
-            echo "SSH password authentication succeeded."
-          fi
+          OPTS=(
+            -i "$HOME/.ssh/ovh"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o ConnectTimeout=15
+          )
 
-          $SSH "$TARGET" "sudo -n test -s '$VPS_PATH/index.html'"
-          rsync -rltz --delete --delay-updates \
-            --rsync-path="sudo -n rsync" \
-            -e "$SSH" \
-            dist/ "$TARGET:$VPS_PATH/"
+          TARGET="$OVH_USER@$OVH_HOST"
 
-          $SSH "$TARGET" "sudo -n nginx -t && sudo -n systemctl reload nginx && sudo -n test -s '$VPS_PATH/index.html'"
-          curl --fail --silent --show-error --max-time 30 https://lvtransport.be/ -o /dev/null
+          DEST="/srv/lvtransport-deploy/incoming"
+
+          scp "${OPTS[@]}" \
+            "$GITHUB_SHA.tar.gz" \
+            "$GITHUB_SHA.tar.gz.sha256" \
+            "$TARGET:$DEST/"
+
+          ssh "${OPTS[@]}" "$TARGET" \
+            "cd '$DEST' &&
+             sha256sum -c '$GITHUB_SHA.tar.gz.sha256'"
+
+          echo "OVH RELEASE TRANSFER VERIFIED"
